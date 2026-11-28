@@ -100,7 +100,7 @@ This section is the behavior contract for UI routes.
 - Admins can export an org's signatures from the Signers tab via `GET /api/admin/orgs/[orgSlug]/signers/export?format=csv|json` (`csv` when the parameter is omitted; any other value, including an empty one, returns `400`).
 - Access uses the same org-admin authorization as `/admin/[orgSlug]`, checked in this order: `404` for an unknown or uninstalled org (even when signed out), then `401` when signed out, `403` for a non-admin, and `502` when GitHub admin verification is unavailable.
 - The export contains every signature for the org, oldest first, including superseded CLA versions: GitHub user ID and username at signing, name, email at signing and its verification flag, signed time, CLA version (short and full SHA-256), `is_current_version`, `is_latest_for_user`, and consent text version. IP hash, user agent, session ID and avatar URL are excluded.
-- CSV is RFC 4180 with a UTF-8 BOM; cells starting with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'` to prevent spreadsheet formula injection.
+- CSV is RFC 4180 with a UTF-8 BOM; cells starting with `=`, `+`, `-`, `@`, tab, carriage return or line feed are prefixed with `'` to prevent spreadsheet formula injection.
 - Responses are `attachment` downloads named `<org-slug>-signers-<YYYY-MM-DD>.<format>` with `Cache-Control: private, no-store`.
 - Each export writes an `organization.signers_exported` audit event with the actor, format, and signature count.
 
