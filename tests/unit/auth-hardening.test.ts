@@ -40,28 +40,30 @@ describe("JWT expiration handling", () => {
     expect(result).toBeNull()
   })
 
-  it("returns null for a token with very short expiry after waiting", async () => {
-    const secret = new TextEncoder().encode(TEST_SECRET)
-    const shortLivedToken = await new SignJWT({
-      userId: "user_1",
-      githubUsername: "orgadmin",
-      role: "admin",
-    })
-      .setProtectedHeader({ alg: "HS256" })
-      .setIssuedAt()
-      .setJti("short-lived-jti")
-      .setExpirationTime("1s")
-      .sign(secret)
+  it("returns null for a short-lived token once the clock passes its expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
+      const secret = new TextEncoder().encode(TEST_SECRET)
+      const shortLivedToken = await new SignJWT({
+        userId: "user_1",
+        githubUsername: "orgadmin",
+        role: "admin",
+      })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setJti("short-lived-jti")
+        .setExpirationTime("1s")
+        .sign(secret)
 
-    // Token should be valid immediately
-    const validResult = await verifySessionToken(shortLivedToken)
-    expect(validResult).not.toBeNull()
+      expect(await verifySessionToken(shortLivedToken)).not.toBeNull()
 
-    // Wait for expiry
-    await new Promise((resolve) => setTimeout(resolve, 1500))
+      vi.setSystemTime(new Date("2026-01-01T00:00:01.500Z"))
 
-    const expiredResult = await verifySessionToken(shortLivedToken)
-    expect(expiredResult).toBeNull()
+      expect(await verifySessionToken(shortLivedToken)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

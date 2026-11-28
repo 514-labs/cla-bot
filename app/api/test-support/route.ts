@@ -15,6 +15,7 @@
 
 import { type NextRequest, NextResponse } from "next/server"
 import { databaseHostForDisplay, isLocalDatabaseUrl } from "@/lib/db/database-url"
+import { settleDeferredWrites } from "@/lib/deferred-writes"
 import { resetDatabase } from "@/lib/db/queries"
 import { getDbQueryStats, resetDbQueryStats } from "@/lib/db/query-stats"
 import {
@@ -44,6 +45,7 @@ function isDisabled() {
 export async function GET() {
   if (isDisabled()) return notFound()
 
+  await settleDeferredWrites()
   const db = getDbQueryStats()
   return NextResponse.json({
     github: {
@@ -76,6 +78,7 @@ export async function POST(request: NextRequest) {
 
   switch (body.action) {
     case "reset": {
+      await settleDeferredWrites()
       resetMockGitHub()
       resetDbQueryStats()
       return NextResponse.json({ ok: true, action: body.action })
@@ -91,6 +94,7 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         )
       }
+      await settleDeferredWrites()
       await resetDatabase()
       resetMockGitHub()
       resetDbQueryStats()
