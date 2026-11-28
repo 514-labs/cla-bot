@@ -29,7 +29,7 @@ This section is the behavior contract for UI routes.
 | `/auth/signin` | Start sign-in flow | Shows GitHub sign-in CTA | Same | Sends user to `/api/auth/github?returnTo=...`; `returnTo` is sanitized to internal paths only |
 | `/dashboard` | Mode selector page | Public page | Same + session shown in header | Navigate to `/admin` or `/contributor` |
 | `/admin` | Org admin overview | Shows "Sign in required" card | Lists organizations user can administer; shows install CTA when none are authorized | Install app (`/api/github/install`), open org manage pages |
-| `/admin/[orgSlug]` | Org CLA management | If data unavailable, shows "Organization not found" UI | Shows org details, CLA version, signers, archives, bypass list, branch-protection reminder | Edit/save CLA text with live markdown preview modes (`Edit`, `Split`, `Preview`), activate/deactivate bot, copy signing link, inspect signers/archives, manage bypass users and app/bot slugs, download current/archived CLA text, share tab links via `?tab=cla\|signers\|archives\|bypass` |
+| `/admin/[orgSlug]` | Org CLA management | If data unavailable, shows "Organization not found" UI | Shows org details, CLA version, signers, archives, bypass list, branch-protection reminder | Edit/save CLA text with live markdown preview modes (`Edit`, `Split`, `Preview`), activate/deactivate bot, copy signing link, inspect signers/archives, manage bypass users and app/bot slugs, download current/archived CLA text, export signers as CSV/JSON, share tab links via `?tab=cla\|signers\|archives\|bypass` |
 | `/contributor` | Contributor agreement dashboard | Shows "Sign in required" card | Lists signed CLA history grouped by org status | Re-sign prompts for outdated orgs, links to `/sign/[orgSlug]`, download previously signed CLA records |
 | `/sign/[orgSlug]` | CLA read/sign page | Shows sign-in required (or org not found) | Shows signed state, or sign/re-sign workflow | Requires scroll-to-bottom before sign button enables; handles inactive org warning |
 | `/terms` | Legal terms page | Public page | Same | Documents signing/enforcement terms and branch-protection requirement |
@@ -94,6 +94,15 @@ This section is the behavior contract for UI routes.
 - Contributors can download CLA versions from their own signing history.
 - Admins can download both current and archived CLA versions for orgs they administer.
 - Download endpoints enforce ownership/authorization and do not expose records across users/orgs.
+
+### 8a) Signer export
+
+- Admins can export an org's signatures from the Signers tab via `GET /api/admin/orgs/[orgSlug]/signers/export?format=csv|json` (`csv` when the parameter is omitted; any other value, including an empty one, returns `400`).
+- Access uses the same org-admin authorization as `/admin/[orgSlug]`, checked in this order: `404` for an unknown or uninstalled org (even when signed out), then `401` when signed out, `403` for a non-admin, and `502` when GitHub admin verification is unavailable.
+- The export contains every signature for the org, oldest first, including superseded CLA versions: GitHub user ID and username at signing, name, email at signing and its verification flag, signed time, CLA version (short and full SHA-256), `is_current_version`, `is_latest_for_user`, and consent text version. IP hash, user agent, session ID and avatar URL are excluded.
+- CSV is RFC 4180 with a UTF-8 BOM; cells starting with `=`, `+`, `-`, `@`, tab, carriage return or line feed are prefixed with `'` to prevent spreadsheet formula injection.
+- Responses are `attachment` downloads named `<org-slug>-signers-<YYYY-MM-DD>.<format>` with `Cache-Control: private, no-store`.
+- Each export writes an `organization.signers_exported` audit event with the actor, format, and signature count.
 
 ### 9) Merge queue support
 

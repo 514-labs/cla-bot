@@ -79,3 +79,29 @@ test("admin list page renders for signed-in admin", async ({ page, baseURL, cont
   await expect(page.getByRole("heading", { name: "Your Organizations" })).toBeVisible()
   await expect(page.locator('a[href="/admin/fiveonefour"]')).toBeVisible()
 })
+
+test("admin can export signers from the Signers tab", async ({ page, baseURL, context }) => {
+  expect(baseURL).toBeTruthy()
+  await signInBrowser("admin", baseURL as string, context)
+
+  await gotoStable(page, "/admin/fiveonefour?tab=signers")
+  await expect(page.getByTestId("signers-list")).toBeVisible()
+
+  await page.getByTestId("signer-export-trigger").click()
+  const csvLink = page.getByTestId("signer-export-csv")
+  const jsonLink = page.getByTestId("signer-export-json")
+  await expect(csvLink).toBeVisible()
+  await expect(csvLink).toHaveAttribute(
+    "href",
+    "/api/admin/orgs/fiveonefour/signers/export?format=csv"
+  )
+  await expect(jsonLink).toHaveAttribute(
+    "href",
+    "/api/admin/orgs/fiveonefour/signers/export?format=json"
+  )
+
+  const downloadPromise = page.waitForEvent("download")
+  await csvLink.click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toMatch(/^fiveonefour-signers-\d{4}-\d{2}-\d{2}\.csv$/)
+})

@@ -698,6 +698,142 @@ test("Admin signers list keeps one latest row per user after re-sign", async (ba
   assertEqual(userRows[0].claSha256, data.currentClaSha256, "user row points to latest CLA")
 })
 
+// ==========================================
+// 7b. SIGNER EXPORT TESTS
+// ==========================================
+
+const SIGNER_EXPORT_PATH = "/api/admin/orgs/fiveonefour/signers/export"
+
+async function parseExportCsv(res: Response) {
+  // Response.text() strips a leading BOM, so check the raw bytes first.
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  assert(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf, "CSV starts with a UTF-8 BOM")
+  const text = new TextDecoder().decode(bytes.subarray(3))
+  const [header, ...rows] = text.trimEnd().split("\r\n")
+  const columns = (header ?? "").split(",")
+  // Fixture values contain no commas or quotes, so a plain split is enough here.
+  return rows.map((line) => Object.fromEntries(line.split(",").map((v, i) => [columns[i], v])))
+}
+
+test("Signer export CSV includes full history and is audited", async (baseUrl) => {
+  await resetDb(baseUrl)
+
+  const before = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+  const originalSha = before.currentClaSha256 as string
+  const updated = await updateClaForOrg("fiveonefour", "# Updated CLA v2")
+
+  await switchRole(baseUrl, "contributor")
+  const resign = await fetch(`${baseUrl}/api/sign`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orgSlug: "fiveonefour" }),
+  })
+  assertEqual(resign.status, 200, "contributor re-sign succeeded")
+  const contributorLogin = TEST_USERS.contributor.githubUsername
+
+  await switchRole(baseUrl, "admin")
+  const res = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=csv`)
+  assertEqual(res.status, 200, "status")
+  assertEqual(res.headers.get("content-type"), "text/csv; charset=utf-8", "content type")
+  assert(
+    /^attachment; filename="fiveonefour-signers-\d{4}-\d{2}-\d{2}\.csv"$/.test(
+      res.headers.get("content-disposition") ?? ""
+    ),
+    "attachment filename"
+  )
+  assertEqual(res.headers.get("cache-control"), "private, no-store", "cache control")
+
+  const rows = await parseExportCsv(res)
+  assertEqual(rows.length, before.signers.length + 1, "one row per signature, including history")
+  const contributorRows = rows.filter((r) => r.github_username === contributorLogin)
+  assertEqual(contributorRows.length, 2, "contributor has old and new signature rows")
+  assertEqual(contributorRows[0]?.cla_sha256, originalSha, "older signature first")
+  assertEqual(contributorRows[0]?.is_latest_for_user, "false", "old row is not latest")
+  assertEqual(contributorRows[0]?.is_current_version, "false", "old row is outdated")
+  assertEqual(contributorRows[1]?.cla_sha256, updated.claTextSha256, "new signature second")
+  assertEqual(contributorRows[1]?.is_latest_for_user, "true", "new row is latest")
+  assertEqual(contributorRows[1]?.is_current_version, "true", "new row is current")
+  assert(
+    rows.every((r) => typeof r.email === "string" && r.email.length > 0),
+    "every row carries the email captured at signing"
+  )
+  assertEqual(
+    rows.filter((r) => r.is_latest_for_user === "true").length,
+    before.signers.length,
+    "latest rows match the Signers tab"
+  )
+
+  const audit = await sql`
+    SELECT actor_github_username AS "actor", payload
+    FROM audit_events
+    WHERE event_type = 'organization.signers_exported'
+  `
+  assertEqual(audit.length, 1, "one export audit event")
+  assertEqual(audit[0]?.actor, TEST_USERS.admin.githubUsername, "audit actor")
+  const payload = audit[0]?.payload as { format: string; signatureCount: number }
+  assertEqual(payload.format, "csv", "audit format")
+  assertEqual(payload.signatureCount, rows.length, "audit row count")
+})
+
+test("Signer export JSON wraps signatures with org metadata", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const res = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=json`)
+  assertEqual(res.status, 200, "status")
+  assertEqual(res.headers.get("content-type"), "application/json; charset=utf-8", "content type")
+  const data = await res.json()
+  assertEqual(data.org.slug, "fiveonefour", "org slug")
+  assertEqual(data.signatures.length, 3, "fiveonefour signature count")
+  assert(typeof data.exportedAt === "string", "exportedAt present")
+  assert(
+    data.signatures.every(
+      (s: { claSha256: string; isCurrentVersion: boolean }) =>
+        s.isCurrentVersion === (s.claSha256 === data.currentClaSha256)
+    ),
+    "isCurrentVersion matches currentClaSha256"
+  )
+  const first = data.signatures[0]
+  for (const key of [
+    "githubUserId",
+    "githubUsername",
+    "name",
+    "email",
+    "emailVerified",
+    "signedAt",
+    "claVersion",
+    "consentTextVersion",
+  ]) {
+    assert(key in first, `signature has ${key}`)
+  }
+  assert(!("ipHash" in first) && !("userAgent" in first), "internal evidence fields excluded")
+})
+
+test("Signer export rejects unknown formats", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const res = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=xml`)
+  assertEqual(res.status, 400, "status")
+  const empty = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=`)
+  assertEqual(empty.status, 400, "empty format status")
+})
+
+test("Signer export requires an org admin", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const signedOut = await nativeFetch(`${baseUrl}${SIGNER_EXPORT_PATH}`)
+  assertEqual(signedOut.status, 401, "signed-out status")
+
+  await switchRole(baseUrl, "contributor")
+  const contributor = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}`)
+  assertEqual(contributor.status, 403, "non-admin status")
+
+  await switchRole(baseUrl, "admin")
+  const missing = await fetch(`${baseUrl}/api/admin/orgs/nonexistent/signers/export`)
+  assertEqual(missing.status, 404, "unknown org status")
+
+  const audit = await sql`
+    SELECT 1 FROM audit_events WHERE event_type = 'organization.signers_exported'
+  `
+  assertEqual(audit.length, 0, "rejected exports are not audited")
+})
+
 test("Contributor dashboard shows re-sign required after CLA update", async (baseUrl) => {
   await resetDb(baseUrl)
 

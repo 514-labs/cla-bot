@@ -727,6 +727,29 @@ export async function getSignaturesByOrg(orgId: string) {
   return rows.sort((a, b) => b.signedAt.localeCompare(a.signedAt))
 }
 
+/**
+ * Every signature for an org, including superseded CLA versions, for export.
+ * Unordered: `buildSignerExportRecords` owns the export ordering.
+ */
+export async function getSignatureExportRowsByOrg(orgId: string) {
+  const db = await ensureDbReady()
+  return db
+    .select({
+      id: claSignatures.id,
+      userId: claSignatures.userId,
+      githubUserIdAtSignature: claSignatures.githubUserIdAtSignature,
+      githubUsername: claSignatures.githubUsername,
+      name: claSignatures.name,
+      emailAtSignature: claSignatures.emailAtSignature,
+      emailVerifiedAtSignature: claSignatures.emailVerifiedAtSignature,
+      signedAt: claSignatures.signedAt,
+      claSha256: claSignatures.claSha256,
+      consentTextVersion: claSignatures.consentTextVersion,
+    })
+    .from(claSignatures)
+    .where(eq(claSignatures.orgId, orgId))
+}
+
 export async function getSignerCountsByClaSha(orgId: string) {
   const db = await ensureDbReady()
   const rows = await db

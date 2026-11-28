@@ -9,6 +9,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { SignerExportMenu } from "@/components/admin/signer-export-menu"
 import {
   ORG_MANAGE_DEFAULT_TAB,
   type OrgManageTab,
@@ -906,11 +907,14 @@ export function OrgManageClient({
 
       {activeTab === "signers" && (
         <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Signers</CardTitle>
-            <CardDescription>
-              Contributors grouped by their latest signature status for {org.name}.
-            </CardDescription>
+          <CardHeader className="gap-3 space-y-0 md:flex-row md:items-start md:justify-between">
+            <div className="space-y-1.5">
+              <CardTitle className="text-base">Signers</CardTitle>
+              <CardDescription>
+                Contributors grouped by their latest signature status for {org.name}.
+              </CardDescription>
+            </div>
+            <SignerExportMenu orgSlug={org.githubOrgSlug} disabled={signers.length === 0} />
           </CardHeader>
           <CardContent>
             {signers.length === 0 ? (

@@ -14,3 +14,13 @@ Confirm the actor was added in the correct bypass type (user vs app/bot), and ve
 
 ## What happens if the org is inactive?
 When enforcement is inactive, CLA checks converge to passing and managed CLA prompt comments are cleared.
+
+## How do I export or back up the list of signers?
+Open the org in admin, go to the **Signers** tab, and choose **Export**:
+
+- **Download CSV** for spreadsheets.
+- **Download JSON** for scripts and backups.
+
+The file has one row per signature, oldest first, including signatures for older CLA versions. Each row has the contributor's GitHub user ID and username, name, the email captured at signing (and whether GitHub had verified it), the signing time, and the CLA version. `is_latest_for_user` marks the row the Signers tab shows for each contributor, and `is_current_version` marks signatures for the current CLA.
+
+The file contains contributor emails, so store it accordingly. Each export is recorded in the audit log.
