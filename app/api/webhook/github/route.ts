@@ -44,6 +44,7 @@ import {
 } from "@/lib/pr-comment-template"
 import { withTransientRetry } from "@/lib/github/transient-retry"
 import { verifyWebhookSignatureFromEnv } from "@/lib/github/webhook-signature"
+import { trackDeferredWrite } from "@/lib/deferred-writes"
 import { sanitizeForLog, sanitizeForLogOrNull } from "@/lib/security/log"
 
 const CHECK_NAME = "CLA Bot / Contributor License Agreement"
@@ -519,11 +520,14 @@ export async function POST(request: NextRequest) {
  * function instance) for another database round trip.
  */
 function recordAuditEvent(event: Parameters<typeof createAuditEvent>[0]) {
+  const settled = trackDeferredWrite()
   after(async () => {
     try {
       await createAuditEvent(event)
     } catch (error) {
       console.error("[webhook] audit event write failed:", error)
+    } finally {
+      settled()
     }
   })
 }
