@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Pinned so a new pnpm major cannot change install behavior under us
+  # (`latest` silently moved CI from pnpm 11 to 12). Bump deliberately.
+  PNPM_VERSION: 12.23.0
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -23,7 +28,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -46,7 +51,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -68,7 +73,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -91,7 +96,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -101,20 +106,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Route modules import lib/db, which requires DATABASE_URL at module load.
+      # The build never connects, so a placeholder local URL is enough.
+      # One retry absorbs transient Google Fonts fetch failures; a second
+      # failure is a real build error and fails the job.
       - name: Build Next.js app
-        id: build
-        run: pnpm build
-        continue-on-error: true
-
-      - name: Check build failure reason
-        if: steps.build.outcome == 'failure'
-        run: |
-          pnpm build 2>&1 > /tmp/build.log || true
-          if grep -qE "can't recognize the exported|Module not found|SyntaxError|Cannot find module" /tmp/build.log; then
-            echo "::error::Build failed with code errors"
-            exit 1
-          fi
-          echo "::warning::Build failed due to external fetch issues (e.g. Google Fonts) — not a code error"
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/ci_build
+        run: pnpm build || (echo "::warning::build failed, retrying once" && sleep 10 && pnpm build)
 
   test-unit:
     name: Unit Tests
@@ -124,7 +123,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -147,7 +146,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
@@ -170,7 +169,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: latest
+          version: ${{ env.PNPM_VERSION }}
 
       - uses: actions/setup-node@v7
         with:
