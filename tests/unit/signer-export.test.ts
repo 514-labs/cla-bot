@@ -29,9 +29,9 @@ function row(overrides: Partial<SignerExportSourceRow>): SignerExportSourceRow {
 }
 
 describe("parseSignerExportFormat", () => {
-  it("defaults to csv when missing or empty", () => {
+  it("defaults to csv only when the parameter is missing", () => {
     expect(parseSignerExportFormat(null)).toBe("csv")
-    expect(parseSignerExportFormat("")).toBe("csv")
+    expect(parseSignerExportFormat("")).toBeNull()
   })
 
   it("accepts csv and json", () => {
@@ -115,6 +115,7 @@ describe("formatCsvCell", () => {
     expect(formatCsvCell("-1")).toBe("'-1")
     expect(formatCsvCell("@SUM(A1)")).toBe("'@SUM(A1)")
     expect(formatCsvCell("\tcmd")).toBe("'\tcmd")
+    expect(formatCsvCell("\n=1+1")).toBe('"\'\n=1+1"')
   })
 })
 

@@ -40,8 +40,11 @@ export function SignerExportMenu({ orgSlug, disabled }: { orgSlug: string; disab
         {OPTIONS.map((option) => (
           <DropdownMenuItem key={option.format} asChild>
             <a
+              // No `download` attribute: the route's Content-Disposition makes a
+              // success download in place, while an error (expired session,
+              // lost admin access) shows its message instead of being saved
+              // as a file.
               href={`${baseHref}?format=${option.format}`}
-              download
               className="cursor-pointer flex-col items-start gap-0"
               data-testid={`signer-export-${option.format}`}
             >

@@ -12,7 +12,7 @@
  *  - audit_events = append-only audit trail
  */
 
-import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm"
 import { ensureDbReady, resetDb } from "./index"
 import {
   auditEvents,
@@ -727,7 +727,10 @@ export async function getSignaturesByOrg(orgId: string) {
   return rows.sort((a, b) => b.signedAt.localeCompare(a.signedAt))
 }
 
-/** Every signature for an org, including superseded CLA versions, for export. */
+/**
+ * Every signature for an org, including superseded CLA versions, for export.
+ * Unordered: `buildSignerExportRecords` owns the export ordering.
+ */
 export async function getSignatureExportRowsByOrg(orgId: string) {
   const db = await ensureDbReady()
   return db
@@ -745,7 +748,6 @@ export async function getSignatureExportRowsByOrg(orgId: string) {
     })
     .from(claSignatures)
     .where(eq(claSignatures.orgId, orgId))
-    .orderBy(asc(claSignatures.signedAt), asc(claSignatures.id))
 }
 
 export async function getSignerCountsByClaSha(orgId: string) {

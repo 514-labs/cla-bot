@@ -811,6 +811,8 @@ test("Signer export rejects unknown formats", async (baseUrl) => {
   await resetDb(baseUrl)
   const res = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=xml`)
   assertEqual(res.status, 400, "status")
+  const empty = await fetch(`${baseUrl}${SIGNER_EXPORT_PATH}?format=`)
+  assertEqual(empty.status, 400, "empty format status")
 })
 
 test("Signer export requires an org admin", async (baseUrl) => {

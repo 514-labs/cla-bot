@@ -45,7 +45,7 @@ const CSV_COLUMNS: { header: string; key: keyof SignerExportRecord }[] = [
 ]
 
 export function parseSignerExportFormat(value: string | null): SignerExportFormat | null {
-  if (value === null || value === "") return "csv"
+  if (value === null) return "csv"
   return (SIGNER_EXPORT_FORMATS as readonly string[]).includes(value)
     ? (value as SignerExportFormat)
     : null
@@ -103,7 +103,7 @@ export function toSignerExportCsv(records: SignerExportRecord[]): string {
 
 // Cells starting with these characters are run as formulas by spreadsheet
 // apps (CSV injection). Names and usernames come from users, so neutralize.
-const FORMULA_PREFIX = /^[=+\-@\t\r]/
+const FORMULA_PREFIX = /^[=+\-@\t\r\n]/
 
 export function formatCsvCell(value: string | boolean): string {
   let text = typeof value === "boolean" ? String(value) : value
