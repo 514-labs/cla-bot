@@ -12,7 +12,7 @@
  *  - audit_events = append-only audit trail
  */
 
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm"
 import { ensureDbReady, resetDb } from "./index"
 import {
   auditEvents,
@@ -725,6 +725,27 @@ export async function getSignaturesByOrg(orgId: string) {
     .orderBy(claSignatures.userId, desc(claSignatures.signedAt), desc(claSignatures.id))
 
   return rows.sort((a, b) => b.signedAt.localeCompare(a.signedAt))
+}
+
+/** Every signature for an org, including superseded CLA versions, for export. */
+export async function getSignatureExportRowsByOrg(orgId: string) {
+  const db = await ensureDbReady()
+  return db
+    .select({
+      id: claSignatures.id,
+      userId: claSignatures.userId,
+      githubUserIdAtSignature: claSignatures.githubUserIdAtSignature,
+      githubUsername: claSignatures.githubUsername,
+      name: claSignatures.name,
+      emailAtSignature: claSignatures.emailAtSignature,
+      emailVerifiedAtSignature: claSignatures.emailVerifiedAtSignature,
+      signedAt: claSignatures.signedAt,
+      claSha256: claSignatures.claSha256,
+      consentTextVersion: claSignatures.consentTextVersion,
+    })
+    .from(claSignatures)
+    .where(eq(claSignatures.orgId, orgId))
+    .orderBy(asc(claSignatures.signedAt), asc(claSignatures.id))
 }
 
 export async function getSignerCountsByClaSha(orgId: string) {
