@@ -11,6 +11,7 @@ import {
   getSignerCountsByOrg,
 } from "@/lib/db/queries"
 import { ORG_MANAGE_DEFAULT_TAB, parseOrgManageTab } from "@/lib/admin/org-manage-tabs"
+import { getActiveMigrationForOrg } from "@/lib/db/migration-queries"
 import { parsePageSearchParam, SIGNERS_DEFAULT_PAGE_SIZE } from "@/lib/pagination"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 
@@ -80,12 +81,14 @@ export default async function OrgManagePage({
   }
 
   const { org } = access
-  const [signerCounts, archives, archiveSignerCounts, bypassAccounts] = await Promise.all([
-    getSignerCountsByOrg(org.id, org.claTextSha256),
-    getArchivesByOrg(org.id),
-    getSignerCountsByClaSha(org.id),
-    getBypassAccountsByOrg(org.id),
-  ])
+  const [signerCounts, archives, archiveSignerCounts, bypassAccounts, activeMigration] =
+    await Promise.all([
+      getSignerCountsByOrg(org.id, org.claTextSha256),
+      getArchivesByOrg(org.id),
+      getSignerCountsByClaSha(org.id),
+      getBypassAccountsByOrg(org.id),
+      getActiveMigrationForOrg(org.id),
+    ])
   const [currentSignersPage, outdatedSignersPage] = await Promise.all([
     getCurrentSignersPage(org.id, org.claTextSha256, {
       page: parsePageSearchParam(query.currentPage),
@@ -114,6 +117,7 @@ export default async function OrgManagePage({
           currentClaMarkdown={org.claText}
           currentClaSha256={org.claTextSha256}
           initialTab={initialTab}
+          activeMigrationStatus={activeMigration?.status ?? null}
         />
       </main>
     </div>

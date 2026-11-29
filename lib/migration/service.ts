@@ -117,7 +117,10 @@ export async function getMigrationOverview(org: Org) {
   const uploadMode = getMigrationFileStore().kind
   if (!migration) return ok({ migration: null, versions: [], uploadMode })
   const versions = await listMigrationVersions(migration.id)
-  return ok({ migration: publicMigration(migration), versions, uploadMode })
+  const recheckDone = ["imported", "catching_up"].includes(migration.status)
+    ? await activationRecheckDone(migration)
+    : false
+  return ok({ migration: publicMigration(migration), versions, uploadMode, recheckDone })
 }
 
 /** The fields the admin UI needs; run ids stay server-side. */

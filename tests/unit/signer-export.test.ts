@@ -24,6 +24,8 @@ function row(overrides: Partial<SignerExportSourceRow>): SignerExportSourceRow {
     signedAt: "2026-01-01T00:00:00.000Z",
     claSha256: CURRENT_SHA,
     consentTextVersion: "v1",
+    source: "signed",
+    migratedAt: null,
     ...overrides,
   }
 }
@@ -131,10 +133,10 @@ describe("toSignerExportCsv", () => {
     expect(csv.startsWith("﻿")).toBe(true)
     const lines = csv.slice(1).split("\r\n")
     expect(lines[0]).toBe(
-      "github_user_id,github_username,name,email,email_verified,signed_at,cla_version,cla_sha256,is_current_version,is_latest_for_user,consent_text_version"
+      "github_user_id,github_username,name,email,email_verified,signed_at,cla_version,cla_sha256,is_current_version,is_latest_for_user,consent_text_version,source,migrated_at"
     )
     expect(lines[1]).toBe(
-      `1001,jane,"Doe, Jane",jane@example.com,true,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,v1`
+      `1001,jane,"Doe, Jane",jane@example.com,true,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,v1,signed,`
     )
     expect(lines[2]).toBe("")
     expect(lines).toHaveLength(3)

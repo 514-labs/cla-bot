@@ -132,6 +132,8 @@ export async function transitionMigration(params: {
   from: string[]
   to: string
   patch?: Partial<Omit<OrgMigration, "id" | "orgId" | "status" | "createdAt">>
+  /** When set, only transition while the analysis is still at this generation. */
+  expectedGeneration?: number
 }) {
   const db = await ensureDbReady()
   const rows = await db
@@ -141,7 +143,10 @@ export async function transitionMigration(params: {
       and(
         eq(orgMigrations.id, params.migrationId),
         eq(orgMigrations.orgId, params.orgId),
-        inArray(orgMigrations.status, params.from)
+        inArray(orgMigrations.status, params.from),
+        params.expectedGeneration === undefined
+          ? undefined
+          : eq(orgMigrations.analysisGeneration, params.expectedGeneration)
       )
     )
     .returning()

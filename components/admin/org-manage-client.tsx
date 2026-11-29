@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SignerExportMenu } from "@/components/admin/signer-export-menu"
+import { MigrateMenu } from "@/components/admin/migrate-menu"
+import { MigrationBanner, MigrationCallout } from "@/components/admin/migration-callouts"
 import { SignersPagination } from "@/components/admin/signers-pagination"
 import {
   ORG_MANAGE_DEFAULT_TAB,
@@ -44,6 +46,7 @@ type ClaArchive = {
   sha256: string
   claText: string
   createdAt: string
+  sourceGistUrl?: string | null
 }
 
 type Signer = {
@@ -54,6 +57,7 @@ type Signer = {
   avatarUrl: string
   signedAt: string
   claSha256: string
+  source?: string
 }
 
 type SignersPage = {
@@ -119,6 +123,7 @@ type OrgManageClientProps = {
   currentClaMarkdown: string
   currentClaSha256: string | null
   initialTab: OrgManageTab
+  activeMigrationStatus: string | null
 }
 
 export function OrgManageClient({
@@ -132,6 +137,7 @@ export function OrgManageClient({
   currentClaMarkdown,
   currentClaSha256,
   initialTab,
+  activeMigrationStatus,
 }: OrgManageClientProps) {
   const router = useRouter()
   const isMobile = useIsMobile()
@@ -608,11 +614,11 @@ export function OrgManageClient({
           </div>
         </div>
 
-        <div className="flex gap-2">
+        <div className="grid grid-cols-3 gap-2 sm:flex">
           <Button
             variant="outline"
             size="sm"
-            className="gap-2 bg-transparent"
+            className="min-w-0 gap-1.5 bg-transparent px-2 sm:gap-2 sm:px-3"
             onClick={handleToggleActive}
             disabled={isMutating}
             data-testid="toggle-active-btn"
@@ -630,7 +636,7 @@ export function OrgManageClient({
           <Button
             variant="outline"
             size="sm"
-            className="gap-2 bg-transparent"
+            className="min-w-0 gap-1.5 bg-transparent px-2 sm:gap-2 sm:px-3"
             onClick={handleCopyLink}
           >
             {copied ? (
@@ -641,10 +647,12 @@ export function OrgManageClient({
             ) : (
               <>
                 <LinkIcon className="h-4 w-4" />
-                Copy CLA Link
+                <span className="sm:hidden">Copy link</span>
+                <span className="hidden sm:inline">Copy CLA Link</span>
               </>
             )}
           </Button>
+          <MigrateMenu orgSlug={org.githubOrgSlug} className="min-w-0 px-2 sm:px-3" />
         </div>
       </div>
 
@@ -696,6 +704,12 @@ export function OrgManageClient({
         Enforcement note: configure GitHub branch protection or rulesets to require the status check{" "}
         <code>CLA Bot / Contributor License Agreement</code> on protected branches.
       </div>
+
+      {activeMigrationStatus ? (
+        <MigrationBanner orgSlug={org.githubOrgSlug} status={activeMigrationStatus} />
+      ) : signerCounts.total === 0 ? (
+        <MigrationCallout orgId={org.id} orgSlug={org.githubOrgSlug} />
+      ) : null}
 
       <div className="mb-6 flex gap-1 rounded-lg border bg-secondary p-1">
         {orgManageTabs.map((tab) => {
@@ -966,6 +980,15 @@ export function OrgManageClient({
                               </p>
                               <p className="truncate text-xs text-muted-foreground">
                                 @{signature.githubUsername}
+                                {signature.source === "migrated" ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="ml-1.5 border-sky-400/30 bg-sky-400/10 px-1.5 py-0 text-[11px] font-medium text-sky-300"
+                                    data-testid="signer-migrated-tag"
+                                  >
+                                    CLA Assistant
+                                  </Badge>
+                                ) : null}
                               </p>
                             </div>
                           </div>
@@ -1040,6 +1063,15 @@ export function OrgManageClient({
                               </p>
                               <p className="truncate text-xs text-muted-foreground">
                                 @{signature.githubUsername}
+                                {signature.source === "migrated" ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="ml-1.5 border-sky-400/30 bg-sky-400/10 px-1.5 py-0 text-[11px] font-medium text-sky-300"
+                                    data-testid="signer-migrated-tag"
+                                  >
+                                    CLA Assistant
+                                  </Badge>
+                                ) : null}
                               </p>
                             </div>
                           </div>
@@ -1138,6 +1170,15 @@ export function OrgManageClient({
                               Current
                             </Badge>
                           )}
+                          {archive.sourceGistUrl ? (
+                            <Badge
+                              variant="outline"
+                              className="border-sky-400/30 bg-sky-400/10 text-sky-300"
+                              data-testid="archive-migrated-tag"
+                            >
+                              From CLA Assistant
+                            </Badge>
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-4 text-xs text-muted-foreground">
                           <span>

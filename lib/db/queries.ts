@@ -727,6 +727,7 @@ type OrgSignerRow = {
   avatarUrl: string
   signedAt: string
   claSha256: string
+  source: string
 }
 
 export type SignerCounts = {
@@ -822,6 +823,7 @@ export async function getCurrentSignersPage(
       avatarUrl: claSignatures.avatarUrl,
       signedAt: claSignatures.signedAt,
       claSha256: claSignatures.claSha256,
+      source: claSignatures.source,
     })
     .from(claSignatures)
     .where(and(eq(claSignatures.orgId, orgId), eq(claSignatures.claSha256, currentClaSha256)))
@@ -856,6 +858,7 @@ function decidingSignaturePerUser(
         avatarUrl: claSignatures.avatarUrl,
         signedAt: claSignatures.signedAt,
         claSha256: claSignatures.claSha256,
+        source: claSignatures.source,
       })
       .from(claSignatures)
       .where(eq(claSignatures.orgId, orgId))
@@ -972,6 +975,8 @@ export async function getSignatureExportRowsByOrg(orgId: string) {
       signedAt: claSignatures.signedAt,
       claSha256: claSignatures.claSha256,
       consentTextVersion: claSignatures.consentTextVersion,
+      source: claSignatures.source,
+      migratedAt: claSignatures.migratedAt,
     })
     .from(claSignatures)
     .where(eq(claSignatures.orgId, orgId))
