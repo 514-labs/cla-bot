@@ -7,13 +7,44 @@ import { afterAll, beforeAll, expect, test as vitestTest, vi } from "vitest"
 // no-op so recheckOpenPullRequestsAfterClaUpdate can run against embedded PG.
 vi.mock("server-only", () => ({}))
 
+const mockStartWorkflow = vi.fn<(...args: unknown[]) => Promise<{ runId: string }>>(async () => ({
+  runId: "wrun_mock_recheck",
+}))
+vi.mock("workflow/api", () => ({
+  start: (...args: unknown[]) => mockStartWorkflow(...args),
+}))
+
 import { recheckOpenPullRequestsAfterClaUpdate } from "@/lib/cla/recheck-open-prs"
+import {
+  beginAnalysis,
+  createDraftMigration,
+  getExistingSignersForOrg,
+  getMigrationForOrg,
+  getUserGithubIdsByLogin,
+  listAllMigrationPeople,
+  listMigrationVersions,
+  type MigrationFile,
+  transitionMigration,
+  undoMigration,
+} from "@/lib/db/migration-queries"
 import {
   getAllCheckRuns,
   getAllComments,
   resetMockGitHub,
   upsertMockPullRequest,
 } from "@/lib/github"
+import {
+  resetMockMigrationGitHub,
+  seedMockMigrationGitHub,
+} from "@/lib/migration/cla-assistant/mock-github"
+import { parseClaAssistantExport } from "@/lib/migration/cla-assistant/parse"
+import { planMigration } from "@/lib/migration/cla-assistant/plan"
+import { buildPlanInputFromStored } from "@/lib/migration/cla-assistant/workflow-steps"
+import { getMigrationFileStore } from "@/lib/migration/file-store"
+import { runMigrationAnalyzeWorkflow } from "@/workflows/cla-assistant-migration-analyze"
+import { runMigrationCatchUpWorkflow } from "@/workflows/cla-assistant-migration-catch-up"
+import { runMigrationImportWorkflow } from "@/workflows/cla-assistant-migration-import"
+import { runClaRecheckWorkflow } from "@/workflows/cla-recheck"
 import {
   configureTestServerGitHub,
   getTestServerState,
@@ -3686,6 +3717,793 @@ test("Mock GitHub: injected latency is applied to every call", async (baseUrl) =
     elapsed >= 110 * state.github.calls.length,
     `serial GitHub calls add up (${elapsed}ms for ${state.github.calls.length} calls)`
   )
+})
+
+// ============================================================================
+// 16. CLA ASSISTANT MIGRATION WORKFLOW TESTS
+// ============================================================================
+
+const MIG_GIST_ID = "abc123def456"
+const MIG_GIST_URL = `https://gist.github.com/fiveonefour/${MIG_GIST_ID}`
+const MIG_REV_1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const MIG_REV_2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const MIG_REV_3_NEW = "cccccccccccccccccccccccccccccccccccccccc"
+const MIG_REV_MISSING = "dddddddddddddddddddddddddddddddddddddddd"
+
+async function stageMigrationFile(
+  orgId: string,
+  migrationId: string,
+  name: string,
+  content: string,
+  kind: "initial" | "catch_up"
+): Promise<MigrationFile> {
+  const store = getMigrationFileStore()
+  const pathname = `migrations/${orgId}/${migrationId}/${name}`
+  const putResult = await store.put(pathname, content, { allowOverwrite: true })
+  return {
+    pathname: putResult.pathname,
+    name,
+    size: putResult.size,
+    sha256: putResult.sha256,
+    kind,
+    uploadedAt: new Date().toISOString(),
+  }
+}
+
+test("Migration workflows: analyze -> stored re-plan -> import -> PR webhook convergence", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockMigrationGitHub()
+  const stagedPathnames: string[] = []
+
+  try {
+    // Pause org before migration (mirrors prepare step).
+    await sql`UPDATE organizations SET is_active = false WHERE id = 'org_1'`
+    const draft = await createDraftMigration({ orgId: "org_1", createdByUserId: "user_1" })
+    assert(draft !== null, "draft migration created")
+
+    const claV1 = "# CLA Assistant v1\n\nOlder agreement."
+    const claV2 = "# CLA Assistant v2\n\nLatest agreement."
+    const shaV1 = await sha256Hex(claV1)
+    const shaV2 = await sha256Hex(claV2)
+
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: MIG_GIST_ID,
+          gistUrl: MIG_GIST_URL,
+          revision: MIG_REV_1,
+          fileName: "CLA.md",
+          text: claV1,
+          committedAt: "2024-01-01T00:00:00Z",
+        },
+        {
+          gistId: MIG_GIST_ID,
+          gistUrl: MIG_GIST_URL,
+          revision: MIG_REV_2,
+          fileName: "CLA.md",
+          text: claV2,
+          committedAt: "2024-06-01T00:00:00Z",
+          isHead: true,
+        },
+      ],
+      users: [
+        {
+          githubUserId: "5001",
+          login: "migrated-current",
+          name: "Migrated Current",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5001",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5002",
+          login: "migrated-outdated",
+          name: "Migrated Outdated",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5002",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5003",
+          login: "recycled-user",
+          name: "Recycled User",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5003",
+          createdAt: "2025-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5004",
+          login: "missing-rev-signer",
+          name: "Missing Rev Signer",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5004",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+      ],
+    })
+
+    const exportJson = JSON.stringify([
+      {
+        user_name: "migrated-current",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_2,
+        signed_at: "2024-07-01T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+        company: "Acme",
+      },
+      {
+        user_name: "migrated-outdated",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_1,
+        signed_at: "2024-02-01T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+      {
+        user_name: "recycled-user",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_2,
+        signed_at: "2024-07-02T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+      {
+        user_name: "ghost-not-found",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_2,
+        signed_at: "2024-07-03T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+      {
+        user_name: "dependabot[bot]",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_2,
+        signed_at: "2024-07-04T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+      {
+        user_name: "missing-rev-signer",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_MISSING,
+        signed_at: "2024-07-05T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+    ])
+
+    const file = await stageMigrationFile("org_1", draft.id, "export.json", exportJson, "initial")
+    stagedPathnames.push(file.pathname)
+
+    const analyzing = await beginAnalysis("org_1", draft.id)
+    assert(analyzing !== null, "beginAnalysis moved to analyzing")
+
+    const analyzeResult = await runMigrationAnalyzeWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      generation: analyzing.analysisGeneration,
+      files: [file],
+      selection: { excludedSha256s: [], currentChoice: "latest_migrated" },
+    })
+    assertEqual(analyzeResult.status, "awaiting_review", "analyze reaches awaiting_review")
+
+    const afterAnalyze = await getMigrationForOrg("org_1", draft.id)
+    assertEqual(afterAnalyze?.status, "awaiting_review", "migration row is awaiting_review")
+    assert(afterAnalyze?.expiresAt !== null, "expiresAt stamped ~14 days out")
+
+    const storedVersions = await listMigrationVersions(draft.id)
+    assertEqual(storedVersions.length, 3, "2 fetched versions + 1 missing revision stored")
+    assertEqual(
+      storedVersions.filter((v) => v.status === "missing").length,
+      1,
+      "missing revision stored"
+    )
+    const storedPeople = await listAllMigrationPeople(draft.id)
+    assertEqual(storedPeople.length, 6, "all 6 people stored for review")
+    assertEqual(
+      storedPeople.find((p) => p.usernameInFile === "ghost-not-found")?.githubUserId,
+      null,
+      "not-found user stored with null githubUserId"
+    )
+
+    // Prove synchronous re-plan works with ZERO GitHub calls after clearing mock GitHub.
+    resetMockMigrationGitHub()
+    const parsed = parseClaAssistantExport("export.json", exportJson)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const rebuiltPlan = planMigration(
+      buildPlanInputFromStored({
+        rows: parsed.rows,
+        versions: storedVersions,
+        people: storedPeople,
+        existingSigners: await getExistingSignersForOrg("org_1"),
+        existingUserIdsByLogin: await getUserGithubIdsByLogin(
+          parsed.rows.map((row) => row.userName)
+        ),
+        orgSlug: "fiveonefour",
+        orgCurrentSha256: null,
+        selection: { excludedSha256s: [shaV2], currentChoice: "latest_migrated" },
+      })
+    )
+    assertEqual(
+      rebuiltPlan.newCurrentSha256,
+      shaV1,
+      "re-plan without GitHub promotes v1 when v2 unticked"
+    )
+    assertEqual(
+      rebuiltPlan.people.find((p) => p.usernameInFile === "migrated-outdated")?.result,
+      "current",
+      "re-plan updates person status synchronously"
+    )
+
+    // Transition to importing and run import workflow.
+    const importing = await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["awaiting_review"],
+      to: "importing",
+    })
+    assert(importing !== null, "transitioned to importing")
+
+    const importResult = await runMigrationImportWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+    })
+    assertEqual(importResult.status, "imported", "import workflow completed")
+    if (importResult.status === "imported") {
+      assertEqual(importResult.insertedSignatures, 2, "2 eligible signatures inserted")
+      assertEqual(importResult.archiveCount, 2, "2 archives inserted")
+      assertEqual(importResult.postImportClaSha256, shaV2, "postImportClaSha256 set to v2")
+    }
+
+    const afterImport = await getMigrationForOrg("org_1", draft.id)
+    assertEqual(afterImport?.status, "imported", "migration status is imported")
+    assertEqual(afterImport?.postImportClaSha256, shaV2, "postImportClaSha256 persisted")
+    assert(afterImport?.importedAt !== null, "importedAt persisted")
+
+    const migratedSigs = await sql`
+      SELECT github_username, cla_sha256, source, migration_id, session_jti, consent_text_version, source_metadata
+      FROM cla_signatures
+      WHERE migration_id = ${draft.id}
+      ORDER BY github_username ASC
+    `
+    assertEqual(migratedSigs.length, 2, "2 migrated signatures in DB")
+    assertEqual(migratedSigs[0].github_username, "migrated-current", "current signer row exists")
+    assertEqual(migratedSigs[0].source, "migrated", "source is migrated")
+    assertEqual(migratedSigs[0].session_jti, null, "migrated session_jti is null")
+    assertEqual(migratedSigs[0].consent_text_version, null, "migrated consent_text_version is null")
+    assertEqual(
+      (migratedSigs[0].source_metadata as { customFields?: { company?: string } })?.customFields
+        ?.company,
+      "Acme",
+      "sourceMetadata preserves customFields"
+    )
+
+    const auditTypes = (
+      await sql`SELECT event_type FROM audit_events WHERE org_id = 'org_1' ORDER BY created_at ASC`
+    ).map((row) => String(row.event_type))
+    assert(auditTypes.includes("migration.analyzed"), "migration.analyzed audited")
+    assert(
+      auditTypes.includes("organization.cla_changed_by_migration"),
+      "organization.cla_changed_by_migration audited"
+    )
+    assert(auditTypes.includes("migration.imported"), "migration.imported audited")
+
+    // Re-activate org and verify real PR webhook checks respect migrated signatures.
+    await sql`UPDATE organizations SET is_active = true WHERE id = 'org_1'`
+    const currentWebhook = await sendWebhook(
+      baseUrl,
+      "pull_request",
+      makePrPayload({
+        action: "opened",
+        prAuthor: "migrated-current",
+        prAuthorId: 5001,
+        orgSlug: "fiveonefour",
+        repoName: "sdk",
+        prNumber: 901,
+      })
+    )
+    assertEqual(currentWebhook.res.status, 200, "current migrated signer webhook 200")
+    assertEqual(currentWebhook.data.signed, true, "migrated current signer passes PR check")
+
+    const outdatedWebhook = await sendWebhook(
+      baseUrl,
+      "pull_request",
+      makePrPayload({
+        action: "opened",
+        prAuthor: "migrated-outdated",
+        prAuthorId: 5002,
+        orgSlug: "fiveonefour",
+        repoName: "sdk",
+        prNumber: 902,
+      })
+    )
+    assertEqual(outdatedWebhook.res.status, 200, "outdated migrated signer webhook 200")
+    assertEqual(outdatedWebhook.data.signed, false, "outdated migrated signer fails PR check")
+    assertEqual(
+      outdatedWebhook.data.needsResign,
+      true,
+      "outdated migrated signer prompted to re-sign"
+    )
+  } finally {
+    const store = getMigrationFileStore()
+    for (const pathname of stagedPathnames) {
+      await store.delete(pathname).catch(() => undefined)
+    }
+    resetMockMigrationGitHub()
+  }
+})
+
+test("Migration workflows: stale analyze generation ignored and analyze failure guarded by generation", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockMigrationGitHub()
+  const stagedPathnames: string[] = []
+
+  try {
+    const draft = await createDraftMigration({ orgId: "org_1", createdByUserId: "user_1" })
+    assert(draft !== null, "draft created")
+
+    const badFile = await stageMigrationFile(
+      "org_1",
+      draft.id,
+      "bad.json",
+      "{not valid json",
+      "initial"
+    )
+    stagedPathnames.push(badFile.pathname)
+
+    const gen1 = await beginAnalysis("org_1", draft.id)
+    assert(gen1 !== null && gen1.analysisGeneration === 1, "gen 1 started")
+
+    // Move back to awaiting_review and start gen 2 so gen 1 is stale.
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["analyzing"],
+      to: "awaiting_review",
+    })
+    const gen2 = await beginAnalysis("org_1", draft.id)
+    assert(gen2 !== null && gen2.analysisGeneration === 2, "gen 2 started")
+
+    // Stale gen 1 run must return stale and NOT touch gen 2.
+    const staleResult = await runMigrationAnalyzeWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      generation: 1,
+      files: [badFile],
+      selection: { excludedSha256s: [], currentChoice: "latest_migrated" },
+    })
+    assertEqual(staleResult.status, "stale", "stale gen 1 returned stale")
+    assertEqual(
+      (await getMigrationForOrg("org_1", draft.id))?.status,
+      "analyzing",
+      "gen 2 still analyzing"
+    )
+
+    // Failing gen 2 transitions analyzing -> draft with error and audits migration.analyze_failed.
+    const failResult = await runMigrationAnalyzeWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      generation: 2,
+      files: [badFile],
+      selection: { excludedSha256s: [], currentChoice: "latest_migrated" },
+    })
+    assertEqual(failResult.status, "failed", "bad file causes analyze failure")
+    const afterFail = await getMigrationForOrg("org_1", draft.id)
+    assertEqual(afterFail?.status, "draft", "failed analyze returns to draft for retry")
+    assert(
+      typeof afterFail?.error === "string" && afterFail.error.includes("bad.json"),
+      "error names bad file"
+    )
+    const auditEvents = await sql`
+      SELECT event_type FROM audit_events WHERE org_id = 'org_1' AND event_type = 'migration.analyze_failed'
+    `
+    assertEqual(auditEvents.length, 1, "migration.analyze_failed audited")
+  } finally {
+    const store = getMigrationFileStore()
+    for (const pathname of stagedPathnames) {
+      await store.delete(pathname).catch(() => undefined)
+    }
+    resetMockMigrationGitHub()
+  }
+})
+
+test("Migration workflows: import_failed retry is idempotent and undo from import_failed restores CLA", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockMigrationGitHub()
+  const stagedPathnames: string[] = []
+
+  try {
+    await sql`UPDATE organizations SET is_active = false WHERE id = 'org_1'`
+    const beforeOrg = (await sql`SELECT cla_text_sha256 FROM organizations WHERE id = 'org_1'`)[0]
+    const originalSha = String(beforeOrg.cla_text_sha256)
+
+    const draft = await createDraftMigration({ orgId: "org_1", createdByUserId: "user_1" })
+    assert(draft !== null, "draft created")
+
+    const claV2 = "# Migrated Retry CLA"
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: MIG_GIST_ID,
+          gistUrl: MIG_GIST_URL,
+          revision: MIG_REV_2,
+          fileName: "CLA.md",
+          text: claV2,
+          committedAt: "2024-06-01T00:00:00Z",
+          isHead: true,
+        },
+      ],
+      users: [
+        {
+          githubUserId: "5101",
+          login: "retry-signer",
+          name: "Retry Signer",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5101",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+      ],
+    })
+
+    const exportJson = JSON.stringify([
+      {
+        user_name: "retry-signer",
+        repo_owner: "fiveonefour",
+        repo_name: "sdk",
+        gist_name: "CLA.md",
+        gist_url: MIG_GIST_URL,
+        gist_version: MIG_REV_2,
+        signed_at: "2024-07-01T12:00:00Z",
+        revoked_at: null,
+        org_cla: true,
+      },
+    ])
+    const file = await stageMigrationFile("org_1", draft.id, "retry.json", exportJson, "initial")
+    stagedPathnames.push(file.pathname)
+
+    const analyzing = await beginAnalysis("org_1", draft.id)
+    assert(analyzing !== null, "beginAnalysis ok")
+    const analyzed = await runMigrationAnalyzeWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      generation: analyzing.analysisGeneration,
+      files: [file],
+      selection: { excludedSha256s: [], currentChoice: "latest_migrated" },
+    })
+    assertEqual(analyzed.status, "awaiting_review", "analyzed ok")
+
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["awaiting_review"],
+      to: "importing",
+    })
+    const firstImport = await runMigrationImportWorkflow({ orgId: "org_1", migrationId: draft.id })
+    assertEqual(firstImport.status, "imported", "initial import ok")
+
+    // Simulate a retry from import_failed -> importing (idempotency check).
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["imported"],
+      to: "import_failed",
+      patch: { error: "Simulated partial failure" },
+    })
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["import_failed"],
+      to: "importing",
+    })
+    const retryImport = await runMigrationImportWorkflow({ orgId: "org_1", migrationId: draft.id })
+    assertEqual(retryImport.status, "imported", "retry import succeeded idempotently")
+    if (retryImport.status === "imported") {
+      assertEqual(retryImport.insertedSignatures, 0, "no duplicate signatures inserted on retry")
+    }
+
+    // Undo from import_failed rolls back signatures, unshared archive, and restores original CLA.
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["imported"],
+      to: "import_failed",
+      patch: { error: "Simulated failure before undo" },
+    })
+    const undone = await undoMigration({ orgId: "org_1", migrationId: draft.id })
+    assertEqual(undone, true, "undo from import_failed succeeded")
+    assertEqual(
+      (await getMigrationForOrg("org_1", draft.id))?.status,
+      "undone",
+      "migration status is undone"
+    )
+    const afterOrg = (await sql`SELECT cla_text_sha256 FROM organizations WHERE id = 'org_1'`)[0]
+    assertEqual(String(afterOrg.cla_text_sha256), originalSha, "original CLA restored on undo")
+    const remainingMigratedSigs =
+      await sql`SELECT id FROM cla_signatures WHERE migration_id = ${draft.id}`
+    assertEqual(remainingMigratedSigs.length, 0, "migrated signatures deleted on undo")
+  } finally {
+    const store = getMigrationFileStore()
+    for (const pathname of stagedPathnames) {
+      await store.delete(pathname).catch(() => undefined)
+    }
+    resetMockMigrationGitHub()
+  }
+})
+
+test("Migration workflows: catch-up handles unacknowledged missing, new archive without changing current CLA, active recheck, and failure recovery", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockMigrationGitHub()
+  mockStartWorkflow.mockClear()
+  const stagedPathnames: string[] = []
+
+  try {
+    await sql`UPDATE organizations SET is_active = false WHERE id = 'org_1'`
+    const draft = await createDraftMigration({ orgId: "org_1", createdByUserId: "user_1" })
+    assert(draft !== null, "draft created")
+
+    const claV2 = "# CLA v2 (Current after initial import)"
+    const claV3New = "# CLA v3 (New revision during catch-up)"
+    const shaV2 = await sha256Hex(claV2)
+    const shaV3New = await sha256Hex(claV3New)
+
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: MIG_GIST_ID,
+          gistUrl: MIG_GIST_URL,
+          revision: MIG_REV_2,
+          fileName: "CLA.md",
+          text: claV2,
+          committedAt: "2024-06-01T00:00:00Z",
+          isHead: true,
+        },
+      ],
+      users: [
+        {
+          githubUserId: "5201",
+          login: "initial-signer",
+          name: "Initial Signer",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5201",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5202",
+          login: "catchup-current-signer",
+          name: "Catchup Current",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5202",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5203",
+          login: "catchup-newver-signer",
+          name: "Catchup NewVer",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5203",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+        {
+          githubUserId: "5204",
+          login: "catchup-missing-signer",
+          name: "Catchup Missing",
+          avatarUrl: "https://avatars.githubusercontent.com/u/5204",
+          createdAt: "2020-01-01T00:00:00Z",
+        },
+      ],
+    })
+
+    const initialFile = await stageMigrationFile(
+      "org_1",
+      draft.id,
+      "initial.json",
+      JSON.stringify([
+        {
+          user_name: "initial-signer",
+          repo_owner: "fiveonefour",
+          repo_name: "sdk",
+          gist_name: "CLA.md",
+          gist_url: MIG_GIST_URL,
+          gist_version: MIG_REV_2,
+          signed_at: "2024-07-01T12:00:00Z",
+          revoked_at: null,
+          org_cla: true,
+        },
+      ]),
+      "initial"
+    )
+    stagedPathnames.push(initialFile.pathname)
+
+    const analyzing = await beginAnalysis("org_1", draft.id)
+    assert(analyzing !== null, "beginAnalysis ok")
+    await runMigrationAnalyzeWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      generation: analyzing.analysisGeneration,
+      files: [initialFile],
+      selection: { excludedSha256s: [], currentChoice: "latest_migrated" },
+    })
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["awaiting_review"],
+      to: "importing",
+    })
+    const imported = await runMigrationImportWorkflow({ orgId: "org_1", migrationId: draft.id })
+    assertEqual(imported.status, "imported", "initial import completed")
+
+    // Seed a new revision (v3) on the gist for catch-up; also include a missing revision.
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: MIG_GIST_ID,
+          gistUrl: MIG_GIST_URL,
+          revision: MIG_REV_3_NEW,
+          fileName: "CLA.md",
+          text: claV3New,
+          committedAt: "2024-08-01T00:00:00Z",
+          isHead: true,
+        },
+      ],
+    })
+
+    const catchUpFile = await stageMigrationFile(
+      "org_1",
+      draft.id,
+      "catchup.json",
+      JSON.stringify([
+        {
+          user_name: "catchup-current-signer",
+          repo_owner: "fiveonefour",
+          repo_name: "sdk",
+          gist_name: "CLA.md",
+          gist_url: MIG_GIST_URL,
+          gist_version: MIG_REV_2,
+          signed_at: "2024-08-02T12:00:00Z",
+          revoked_at: null,
+          org_cla: true,
+        },
+        {
+          user_name: "catchup-newver-signer",
+          repo_owner: "fiveonefour",
+          repo_name: "sdk",
+          gist_name: "CLA.md",
+          gist_url: MIG_GIST_URL,
+          gist_version: MIG_REV_3_NEW,
+          signed_at: "2024-08-03T12:00:00Z",
+          revoked_at: null,
+          org_cla: true,
+        },
+        {
+          user_name: "catchup-missing-signer",
+          repo_owner: "fiveonefour",
+          repo_name: "sdk",
+          gist_name: "CLA.md",
+          gist_url: MIG_GIST_URL,
+          gist_version: MIG_REV_MISSING,
+          signed_at: "2024-08-04T12:00:00Z",
+          revoked_at: null,
+          org_cla: true,
+        },
+      ]),
+      "catch_up"
+    )
+    stagedPathnames.push(catchUpFile.pathname)
+
+    // Pass 1: unacknowledged missing version -> imports nothing, returns to imported.
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["imported"],
+      to: "catching_up",
+    })
+    const unack = await runMigrationCatchUpWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      files: [catchUpFile],
+      acknowledgedMissingVersions: false,
+    })
+    assertEqual(unack.status, "needs_acknowledgment", "unacknowledged catch-up requests ack")
+    assertEqual(
+      (await getMigrationForOrg("org_1", draft.id))?.status,
+      "imported",
+      "returns to imported while awaiting ack"
+    )
+    const sigCountAfterUnack =
+      await sql`SELECT id FROM cla_signatures WHERE migration_id = ${draft.id}`
+    assertEqual(sigCountAfterUnack.length, 1, "unacknowledged catch-up imported 0 new signatures")
+
+    // Pass 2: activate org (covers activation during/before catch-up) and re-run with acknowledgment.
+    await sql`UPDATE organizations SET is_active = true WHERE id = 'org_1'`
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["imported"],
+      to: "catching_up",
+    })
+    const acked = await runMigrationCatchUpWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      files: [catchUpFile],
+      acknowledgedMissingVersions: true,
+      appBaseUrl: baseUrl,
+    })
+    assertEqual(acked.status, "completed", "acknowledged catch-up completed")
+    if (acked.status === "completed") {
+      assertEqual(acked.summary.importedSignatures, 2, "2 new signatures imported")
+      assertEqual(acked.summary.newVersions.length, 1, "1 new version archived in summary")
+      assertEqual(acked.summary.newVersions[0].sha256, shaV3New, "new version sha recorded")
+      assertEqual(
+        acked.summary.newVersions[0].signers.join(","),
+        "catchup-newver-signer",
+        "new version signer listed"
+      )
+      assertEqual(acked.summary.recheckRunId, "wrun_mock_recheck", "recheck started for active org")
+    }
+
+    assertEqual(mockStartWorkflow.mock.calls.length, 1, "start(runClaRecheckWorkflow) called once")
+    assertEqual(
+      mockStartWorkflow.mock.calls[0][0],
+      runClaRecheckWorkflow,
+      "started runClaRecheckWorkflow"
+    )
+
+    // Current CLA must remain v2 (catch-up archives v3 without changing current CLA).
+    const orgRow = (await sql`SELECT cla_text_sha256 FROM organizations WHERE id = 'org_1'`)[0]
+    assertEqual(String(orgRow.cla_text_sha256), shaV2, "catch-up did not change current CLA")
+    const v3Archive =
+      await sql`SELECT id FROM cla_archives WHERE org_id = 'org_1' AND sha256 = ${shaV3New}`
+    assertEqual(v3Archive.length, 1, "new gist revision stored as archive")
+
+    // Pass 3: catch-up failure returns to imported with catchUpError + audit event.
+    seedMockMigrationGitHub({
+      failures: {
+        getGistHead: { status: 503, message: "GitHub 503 during catch-up", times: 1 },
+      },
+    })
+    await transitionMigration({
+      orgId: "org_1",
+      migrationId: draft.id,
+      from: ["imported"],
+      to: "catching_up",
+    })
+    const failedCatchUp = await runMigrationCatchUpWorkflow({
+      orgId: "org_1",
+      migrationId: draft.id,
+      files: [catchUpFile],
+      acknowledgedMissingVersions: true,
+    })
+    assertEqual(failedCatchUp.status, "failed", "catch-up reports failure")
+    const afterCatchUpFail = await getMigrationForOrg("org_1", draft.id)
+    assertEqual(afterCatchUpFail?.status, "imported", "failed catch-up returns to imported")
+    assertEqual(
+      afterCatchUpFail?.catchUpError,
+      "GitHub 503 during catch-up",
+      "catchUpError persisted"
+    )
+    const catchUpFailAudits = await sql`
+      SELECT event_type FROM audit_events WHERE org_id = 'org_1' AND event_type = 'migration.catch_up_failed'
+    `
+    assertEqual(catchUpFailAudits.length, 1, "migration.catch_up_failed audited")
+  } finally {
+    const store = getMigrationFileStore()
+    for (const pathname of stagedPathnames) {
+      await store.delete(pathname).catch(() => undefined)
+    }
+    resetMockMigrationGitHub()
+  }
 })
 
 async function runAllTests(baseUrl: string): Promise<TestResult[]> {

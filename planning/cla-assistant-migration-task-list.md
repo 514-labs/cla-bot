@@ -20,18 +20,18 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 - [x] Server-side paging for signers in `app/admin/[orgSlug]/page.tsx` and `app/api/orgs/[orgSlug]/route.ts`; counts still exact. Keep Current/Outdated grouping.
 - [x] E2E: page size respected, next page loads, counts in header and tabs unchanged.
 
-## PR 2: data model and pure logic
+## PR 2 + 3 (one PR: nothing imports the PR 2 modules until the routes exist, so knip would fail a separate PR 2): data model, pure logic, workflows, API
 
-- [ ] Drizzle migration: `migrations` (incl. `analysis_generation`, run ids incl. `catch_up_run_id` and `activation_recheck_run_id`, `import_failed` and `catching_up` statuses, `post_import_cla_sha256`, `catch_up_error`, `catch_up_summary`, `expires_at`, `files_deleted_at`), `migration_versions`, `migration_people`; partial unique index (terminal: completed, cancelled, expired, failed, undone; `import_failed` is non-terminal). `cla_signatures`: `source`, `migration_id` (indexed), `migrated_at`, `source_metadata`; `session_jti` and `consent_text_version` nullable. `cla_archives`: `migration_id` (indexed), `source_gist_url`, `source_gist_revision`.
-- [ ] Add new tables to `REQUIRED_TABLES` / `assertMigrationsApplied` and both truncate lists.
-- [ ] Nullable `session_jti` / `consent_text_version` readers: `tests/utils/db-reset.ts:306-313` stops forcing NOT NULL; `formatCsvCell` accepts `string | boolean | null` and writes ""; contributor download and SPEC handle null. Unit test for null cells.
-- [ ] `lib/migration/cla-assistant/parse.ts`: JSON + `;` CSV, BOM, quotes, display headers, custom fields, `revoked_at: ""`, canonical `signed_at`; errors name file, row and column.
-- [ ] `lib/migration/cla-assistant/gist.ts`: strict `gist_url`/id/revision validation; first non-`metadata` file; truncated handling.
-- [ ] `lib/migration/cla-assistant/plan.ts`: all import rules in the plan (revoked per row, case-insensitive logins, bots, unknown, recycled username, login collision, dedupe earliest date, already signed, identical-sha merge, unticked versions, missing revisions, repo_owner warning, no-CLA org, keep-current choice, warning list).
-- [ ] `lib/migration/file-store.ts`: Blob + local impls; prefix and traversal checks; server-side size + sha256.
-- [ ] `GitHubClient.getGistRevision`, `getUsersByLogin` in client, octokit and mock clients; test-support can seed gists and users.
-- [ ] Fixtures `tests/fixtures/cla-assistant/` built from CLA Assistant's export code (JSON, CSV, multi-repo, multi-version, revoked + re-signed, bot, custom fields, wrong owner, bad date).
-- [ ] Unit tests for parse, gist, plan, file-store path checks.
+- [x] Drizzle migration: `migrations` (incl. `analysis_generation`, run ids incl. `catch_up_run_id` and `activation_recheck_run_id`, `import_failed` and `catching_up` statuses, `post_import_cla_sha256`, `catch_up_error`, `catch_up_summary`, `expires_at`, `files_deleted_at`), `migration_versions`, `migration_people`; partial unique index (terminal: completed, cancelled, expired, failed, undone; `import_failed` is non-terminal). `cla_signatures`: `source`, `migration_id` (indexed), `migrated_at`, `source_metadata`; `session_jti` and `consent_text_version` nullable. `cla_archives`: `migration_id` (indexed), `source_gist_url`, `source_gist_revision`.
+- [x] Add new tables to `REQUIRED_TABLES` / `assertMigrationsApplied` and both truncate lists.
+- [x] Nullable `session_jti` / `consent_text_version` readers: `tests/utils/db-reset.ts:306-313` stops forcing NOT NULL; `formatCsvCell` accepts `string | boolean | null` and writes ""; contributor download and SPEC handle null. Unit test for null cells.
+- [x] `lib/migration/cla-assistant/parse.ts`: JSON + `;` CSV, BOM, quotes, display headers, custom fields, `revoked_at: ""`, canonical `signed_at`; errors name file, row and column.
+- [x] `lib/migration/cla-assistant/gist.ts`: strict `gist_url`/id/revision validation; first non-`metadata` file; truncated handling.
+- [x] `lib/migration/cla-assistant/plan.ts`: all import rules in the plan (revoked per row, case-insensitive logins, bots, unknown, recycled username, login collision, dedupe earliest date, already signed, identical-sha merge, unticked versions, missing revisions, repo_owner warning, no-CLA org, keep-current choice, warning list).
+- [x] `lib/migration/file-store.ts`: Blob + local impls; prefix and traversal checks; server-side size + sha256.
+- [x] `GitHubClient.getGistRevision`, `getUsersByLogin` in client, octokit and mock clients; test-support can seed gists and users.
+- [x] Fixtures `tests/fixtures/cla-assistant/` built from CLA Assistant's export code (JSON, CSV, multi-repo, multi-version, revoked + re-signed, bot, custom fields, wrong owner, bad date).
+- [x] Unit tests for parse, gist, plan, file-store path checks.
 
 ## PR 3: workflows, API, security
 
@@ -74,7 +74,7 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 ## Follow-ups
 
-- [ ] Flaky integration test "Webhook: DB statements for a PR check stay within budget": about 1 run in 3 locally, an extra `audit_events` insert from an earlier test lands in the counting window even though `reset` settles tracked deferred writes. Find the untracked write.
+- [x] Flaky integration test (fixed in #136) "Webhook: DB statements for a PR check stay within budget": about 1 run in 3 locally, an extra `audit_events` insert from an earlier test lands in the counting window even though `reset` settles tracked deferred writes. Find the untracked write.
 
 ## Human-run
 

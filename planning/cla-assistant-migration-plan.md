@@ -61,11 +61,11 @@ Go live, in order. Each step unlocks when the previous one is done:
 
 ## Data model (one Drizzle migration)
 
-New tables (all queries scoped by `(id, org_id)`):
+New tables (all queries scoped by `(id, org_id)`; prefixed `org_` so they aren't confused with Drizzle's own migrations table):
 
-- `migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `catch_up_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, `kind`: `initial` | `catch_up`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `catch_up_error`, `catch_up_summary` jsonb, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`, `files_deleted_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')` (so `import_failed` remains non-terminal).
-- `migration_versions`: `id`, `migration_id`, `sha256`, `cla_text`, `sources` jsonb (gist url, revision, file name per gist sharing that text), `status` (`fetched` | `missing`), `signature_count`, `first_signed_at`, `last_signed_at`.
-- `migration_people`: `id`, `migration_id`, `username_in_file`, `github_user_id`, `github_login`, `github_created_at`, `name`, `avatar_url`, `result` (`current` | `must_sign_again` | `skipped`), `skip_reason`, `newest_version_id`, `signatures` jsonb, `first_signed_at`.
+- `org_migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `catch_up_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, `kind`: `initial` | `catch_up`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `catch_up_error`, `catch_up_summary` jsonb, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`, `files_deleted_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')` (so `import_failed` remains non-terminal).
+- `org_migration_versions`: `id`, `migration_id`, `sha256`, `cla_text`, `sources` jsonb (gist url, revision, file name per gist sharing that text), `status` (`fetched` | `missing`), `signature_count`, `first_signed_at`, `last_signed_at`.
+- `org_migration_people`: `id`, `migration_id`, `username_in_file`, `github_user_id`, `github_login`, `github_created_at`, `name`, `avatar_url`, `result` (`current` | `must_sign_again` | `skipped`), `skip_reason`, `newest_version_id`, `signatures` jsonb, `first_signed_at`.
 
 Changed tables:
 
