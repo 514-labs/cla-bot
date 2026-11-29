@@ -701,7 +701,7 @@ export function OrgManageClient({
               // to screen readers and as a tooltip.
               aria-label={tab.label}
               title={tab.label}
-              aria-pressed={activeTab === tab.id}
+              aria-current={activeTab === tab.id ? "page" : undefined}
               className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
                 activeTab === tab.id
                   ? "bg-background text-foreground shadow-sm"

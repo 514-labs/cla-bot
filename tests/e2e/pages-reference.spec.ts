@@ -122,6 +122,16 @@ test("admin org tabs fit a phone screen as icons", async ({ page, baseURL, conte
   await expect(bypassTab).toBeVisible()
   await expect(bypassTab.getByText(/Bypass/)).toBeHidden()
 
-  await bypassTab.click()
-  await expect(page).toHaveURL(/tab=bypass/)
+  await expect(page.getByRole("button", { name: /^Signers \(\d+\)$/ })).toHaveAttribute(
+    "aria-current",
+    "page"
+  )
+
+  // A production build can paint before hydration attaches the click
+  // handler, so retry the tap until navigation happens.
+  await expect(async () => {
+    await bypassTab.click()
+    await expect(page).toHaveURL(/tab=bypass/, { timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await expect(bypassTab).toHaveAttribute("aria-current", "page")
 })
