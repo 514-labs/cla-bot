@@ -17,6 +17,7 @@ import {
 } from "@/lib/db/queries"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 import { getBaseUrlFromHeaders } from "@/lib/cla/signing"
+import { recordActivationRecheck } from "@/lib/migration/service"
 import { runClaRecheckWorkflow } from "@/workflows/cla-recheck"
 import { formatBypassActorLogin, normalizeBypassActorSlug } from "@/lib/bypass"
 
@@ -148,6 +149,10 @@ export async function toggleOrganizationActiveAction(input: unknown): Promise<Ac
       githubUsername: access.user.githubUsername ?? null,
     },
   })
+
+  if (isActive) {
+    await recordActivationRecheck(org.id, recheck.recheckRunId)
+  }
 
   await createAuditEvent({
     eventType: "organization.activation_changed",

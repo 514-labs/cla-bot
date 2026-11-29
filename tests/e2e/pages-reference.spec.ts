@@ -55,6 +55,15 @@ test("home page renders core navigation", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Install GitHub App" })).toBeVisible()
 })
 
+test("content security policy lets the browser upload migration files to Vercel Blob", async ({
+  request,
+}) => {
+  const response = await request.get("/")
+  const csp = response.headers()["content-security-policy"] ?? ""
+  const connectSrc = csp.split(";").find((directive) => directive.trim().startsWith("connect-src"))
+  expect(connectSrc).toContain("https://vercel.com/api/blob/")
+})
+
 test("sign-in page sanitizes external returnTo", async ({ page }) => {
   await gotoStable(page, "/auth/signin?returnTo=https://evil.example/path")
   const cta = page.getByRole("link", { name: "Continue with GitHub" })
