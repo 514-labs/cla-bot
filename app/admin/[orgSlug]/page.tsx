@@ -72,7 +72,7 @@ export default async function OrgManagePage({
 
   const { org } = access
   const [signers, archives, archiveSignerCounts, bypassAccounts] = await Promise.all([
-    getSignaturesByOrg(org.id),
+    getSignaturesByOrg(org.id, org.claTextSha256),
     getArchivesByOrg(org.id),
     getSignerCountsByClaSha(org.id),
     getBypassAccountsByOrg(org.id),

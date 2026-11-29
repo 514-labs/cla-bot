@@ -135,3 +135,25 @@ Hey @${prAuthor}, the CLA bot for **${orgName}** is currently inactive. No actio
 ${buildBrandingFooter(appBaseUrl, "inactive")}
 `)
 }
+
+export function generateUnconfiguredClaComment(params: {
+  prAuthor: string
+  orgName: string
+  orgSlug: string
+  appBaseUrl: string
+}) {
+  const { prAuthor, orgName, orgSlug, appBaseUrl } = params
+  const adminUrl = `${appBaseUrl}/admin/${encodeURIComponent(orgSlug)}`
+
+  return `${CLA_BOT_COMMENT_SIGNATURE}
+
+### CLA setup in progress
+
+Hey @${prAuthor}, thanks for contributing to **${orgName}**.
+
+This repository has not published a Contributor License Agreement yet, so we cannot validate signatures for external contributors at this time.
+
+A maintainer must publish the CLA first: ${adminUrl}
+
+<sub>Once the CLA is configured, this check will enforce contributor signing automatically.</sub>`
+}

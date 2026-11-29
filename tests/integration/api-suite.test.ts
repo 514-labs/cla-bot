@@ -1,7 +1,19 @@
 import { createHash } from "node:crypto"
 import { neon } from "@neondatabase/serverless"
 import postgres from "postgres"
-import { afterAll, beforeAll, expect, test as vitestTest } from "vitest"
+import { afterAll, beforeAll, expect, test as vitestTest, vi } from "vitest"
+
+// `server-only` throws on import outside a server component; substitute a
+// no-op so recheckOpenPullRequestsAfterClaUpdate can run against embedded PG.
+vi.mock("server-only", () => ({}))
+
+import { recheckOpenPullRequestsAfterClaUpdate } from "@/lib/cla/recheck-open-prs"
+import {
+  getAllCheckRuns,
+  getAllComments,
+  resetMockGitHub,
+  upsertMockPullRequest,
+} from "@/lib/github"
 import {
   configureTestServerGitHub,
   getTestServerState,
@@ -856,6 +868,373 @@ test("Contributor dashboard shows re-sign required after CLA update", async (bas
     7,
     "signedVersionLabel is 7-char sha256 prefix"
   )
+})
+
+// ==========================================
+// 7c. SIGNATURE STATUS AND PR CONVERGENCE TESTS
+// ==========================================
+
+test("7c: signature on current CLA sha wins over newer outdated-sha signature", async (baseUrl) => {
+  await resetDb(baseUrl)
+
+  const orgBefore = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+  const currentSha = orgBefore.currentClaSha256 as string
+  const outdatedCla = "# Historical Outdated CLA v0"
+  const outdatedSha = sha256Hex(outdatedCla)
+
+  // Seed a newer signature on an outdated CLA sha for contributor1 (user_2),
+  // whose seeded current-sha signature is from 2025-10-05T09:15:00Z.
+  await sql`
+    INSERT INTO cla_archives (id, org_id, sha256, cla_text, created_at)
+    VALUES ('archive_outdated_7c', 'org_1', ${outdatedSha}, ${outdatedCla}, '2026-06-01T12:00:00.000Z')
+    ON CONFLICT (org_id, sha256) DO NOTHING
+  `
+  await sql`
+    INSERT INTO cla_signatures (
+      id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+      assented, signed_at, github_user_id_at_signature, github_username,
+      email_at_signature, email_verified_at_signature, email_source,
+      session_jti, name, avatar_url
+    ) VALUES (
+      'sig_outdated_newer_7c', 'org_1', 'user_2', ${outdatedSha}, ${outdatedSha}, 'v1',
+      true, '2026-06-01T12:00:00.000Z', '1002', 'contributor1',
+      'jane.contributor@example.com', true, 'primary_verified',
+      'test-session-7c', 'Jane Contributor', 'https://api.dicebear.com/7.x/initials/svg?seed=C1&backgroundColor=0891b2'
+    )
+  `
+
+  // 1. PR webhook check passes with "CLA: Signed" and no prompt comment.
+  const { res: prRes, data: prData } = await sendWebhook(
+    baseUrl,
+    "pull_request",
+    makePrPayload({
+      action: "opened",
+      prAuthor: "contributor1",
+      prAuthorId: 1002,
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      prNumber: 701,
+      installationId: 10001,
+    })
+  )
+  assertEqual(prRes.status, 200, "PR webhook status")
+  assertEqual(prData.signed, true, "PR webhook treats contributor as signed")
+  assertEqual(prData.needsResign, false, "PR webhook does not require re-sign")
+  assertEqual(prData.check.status, "success", "PR webhook check status")
+  assertEqual(prData.check.conclusion, "success", "PR webhook check conclusion")
+  assertEqual(prData.comment, null, "PR webhook posts no prompt comment")
+
+  const serverState = await getTestServerState(baseUrl)
+  const prChecks = serverState.github.checkRuns as Array<{
+    conclusion: string | null
+    output: { title: string }
+  }>
+  const latestPrCheck = prChecks[prChecks.length - 1]
+  assertEqual(latestPrCheck?.conclusion, "success", "recorded check run conclusion")
+  assertEqual(latestPrCheck?.output.title, "CLA: Signed", "recorded check run title")
+
+  // 2. GET /api/sign/fiveonefour reports alreadySigned on the current sha (and re-sign is 409).
+  await switchRole(baseUrl, "contributor")
+  const signStatusRes = await fetch(`${baseUrl}/api/sign/fiveonefour`)
+  assertEqual(signStatusRes.status, 200, "GET /api/sign/fiveonefour status")
+  const signStatus = await signStatusRes.json()
+  assertEqual(signStatus.alreadySigned, true, "GET /api/sign reports alreadySigned")
+  assertEqual(signStatus.needsResign, false, "GET /api/sign reports needsResign=false")
+  assertEqual(signStatus.signedSha256, currentSha, "GET /api/sign returns current sha")
+  assertEqual(signStatus.currentSha256, currentSha, "GET /api/sign currentSha256 matches")
+
+  const duplicateSignRes = await fetch(`${baseUrl}/api/sign`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orgSlug: "fiveonefour" }),
+  })
+  assertEqual(duplicateSignRes.status, 409, "POST /api/sign rejects duplicate current-sha signing")
+
+  // 3. Admin org detail signers list shows contributor1 on the current version.
+  await switchRole(baseUrl, "admin")
+  const orgRes = await fetch(`${baseUrl}/api/orgs/fiveonefour`)
+  assertEqual(orgRes.status, 200, "GET /api/orgs/fiveonefour status")
+  const orgData = await orgRes.json()
+  const signer = (orgData.signers as Array<{ githubUsername: string; claSha256: string }>).find(
+    (entry) => entry.githubUsername === "contributor1"
+  )
+  assert(signer !== undefined, "contributor1 present in admin signers list")
+  assertEqual(signer?.claSha256, currentSha, "admin signers list shows current CLA sha")
+})
+
+test("7c: open PR converges across deactivate, sign while paused, and reactivate recheck", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockGitHub()
+
+  const prevAppSlug = process.env.GITHUB_APP_SLUG
+  const prevUseReal = process.env.USE_REAL_GITHUB_APP
+  process.env.GITHUB_APP_SLUG = "cla-bot"
+  process.env.USE_REAL_GITHUB_APP = "false"
+
+  try {
+    const orgData = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+    const currentSha = orgData.currentClaSha256 as string
+    const externalHeadSha = "pr-702-head-sha"
+    const memberHeadSha = "pr-703-head-sha"
+
+    upsertMockPullRequest({
+      owner: "fiveonefour",
+      repo: "sdk",
+      number: 702,
+      headSha: externalHeadSha,
+      authorLogin: "external-contributor",
+      authorId: 1006,
+    })
+    upsertMockPullRequest({
+      owner: "fiveonefour",
+      repo: "sdk",
+      number: 703,
+      headSha: memberHeadSha,
+      authorLogin: "orgadmin",
+      authorId: 1001,
+    })
+
+    // 1. Active org: unsigned contributor's PR fails with a prompt comment; org member passes.
+    const initialRecheck = await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: baseUrl,
+      installationId: 10001,
+    })
+    assertEqual(initialRecheck.error, null, "initial recheck has no error")
+    assertEqual(initialRecheck.failedChecks, 1, "unsigned PR failed")
+    assertEqual(initialRecheck.commentsCreated, 1, "unsigned PR got prompt comment")
+    assertEqual(initialRecheck.passedOrgMemberChecks, 1, "org member PR passed")
+
+    const initialExternalRuns = getAllCheckRuns().filter((c) => c.head_sha === externalHeadSha)
+    assertEqual(
+      initialExternalRuns[initialExternalRuns.length - 1]?.conclusion,
+      "failure",
+      "unsigned PR latest check is failure"
+    )
+    assertEqual(
+      getAllComments().filter((c) => c.issue_number === 702).length,
+      1,
+      "unsigned PR has one prompt comment"
+    )
+
+    // 2. Deactivate org: both PRs pass as "CLA: Bot deactivated" and the prompt comment is removed.
+    await setOrgActiveForTest("fiveonefour", false)
+    const deactivateRecheck = await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: baseUrl,
+      installationId: 10001,
+    })
+    assertEqual(deactivateRecheck.error, null, "deactivate recheck has no error")
+    assertEqual(deactivateRecheck.passedInactiveChecks, 2, "both PRs marked deactivated success")
+    assertEqual(deactivateRecheck.commentsDeleted, 1, "prompt comment deleted on deactivate")
+    assertEqual(
+      getAllComments().filter((c) => c.issue_number === 702).length,
+      0,
+      "no prompt comment remains while paused"
+    )
+    const pausedExternalRuns = getAllCheckRuns().filter((c) => c.head_sha === externalHeadSha)
+    assertEqual(
+      pausedExternalRuns[pausedExternalRuns.length - 1]?.output.title,
+      "CLA: Bot deactivated",
+      "paused PR check title is Bot deactivated"
+    )
+
+    // 3. While paused, add external-contributor's signature on the current CLA sha (simulating import).
+    await sql`
+      INSERT INTO users (id, github_id, github_username, email, email_verified, email_source, avatar_url, name, role)
+      VALUES (
+        'user_ext_702', '1006', 'external-contributor', 'ext@example.com', false, 'none',
+        'https://avatars.githubusercontent.com/u/1006', 'External Contributor', 'contributor'
+      )
+      ON CONFLICT (github_id) DO NOTHING
+    `
+    await sql`
+      INSERT INTO cla_signatures (
+        id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+        assented, signed_at, github_user_id_at_signature, github_username,
+        email_at_signature, email_verified_at_signature, email_source,
+        session_jti, name, avatar_url
+      ) VALUES (
+        'sig_ext_702', 'org_1', 'user_ext_702', ${currentSha}, ${currentSha}, 'v1',
+        true, '2026-06-02T10:00:00.000Z', '1006', 'external-contributor',
+        'ext@example.com', false, 'none',
+        'test-session-ext-702', 'External Contributor', 'https://avatars.githubusercontent.com/u/1006'
+      )
+    `
+
+    // 4. Reactivate org and run open-PR recheck: PR converges to "CLA: Signed" with no prompt comment.
+    await setOrgActiveForTest("fiveonefour", true)
+    const reactivateRecheck = await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: baseUrl,
+      installationId: 10001,
+    })
+    assertEqual(reactivateRecheck.error, null, "reactivate recheck has no error")
+    assertEqual(
+      reactivateRecheck.passedCompliantChecks,
+      1,
+      "signed contributor PR converged to pass"
+    )
+    assertEqual(reactivateRecheck.passedOrgMemberChecks, 1, "org member PR converged to pass")
+    assertEqual(reactivateRecheck.failedChecks, 0, "no failing checks after reactivation")
+    assertEqual(reactivateRecheck.commentsCreated, 0, "no prompt comments created")
+
+    const finalExternalRuns = getAllCheckRuns().filter((c) => c.head_sha === externalHeadSha)
+    const latestExternalRun = finalExternalRuns[finalExternalRuns.length - 1]
+    assertEqual(latestExternalRun?.conclusion, "success", "reactivated signed PR passes")
+    assertEqual(latestExternalRun?.output.title, "CLA: Signed", "reactivated signed PR check title")
+    assertEqual(
+      getAllComments().filter((c) => c.issue_number === 702).length,
+      0,
+      "reactivated signed PR has no prompt comment"
+    )
+
+    const finalMemberRuns = getAllCheckRuns().filter((c) => c.head_sha === memberHeadSha)
+    const latestMemberRun = finalMemberRuns[finalMemberRuns.length - 1]
+    assertEqual(latestMemberRun?.conclusion, "success", "reactivated member PR passes")
+    assertEqual(latestMemberRun?.output.title, "CLA: Org member", "reactivated member PR title")
+  } finally {
+    resetMockGitHub()
+    if (prevAppSlug === undefined) delete process.env.GITHUB_APP_SLUG
+    else process.env.GITHUB_APP_SLUG = prevAppSlug
+    if (prevUseReal === undefined) delete process.env.USE_REAL_GITHUB_APP
+    else process.env.USE_REAL_GITHUB_APP = prevUseReal
+  }
+})
+
+test("7c: active open-PR recheck clears failing check and prompt comment once contributor signs", async (baseUrl) => {
+  await resetDb(baseUrl)
+  resetMockGitHub()
+
+  const prevAppSlug = process.env.GITHUB_APP_SLUG
+  const prevUseReal = process.env.USE_REAL_GITHUB_APP
+  process.env.GITHUB_APP_SLUG = "cla-bot"
+  process.env.USE_REAL_GITHUB_APP = "false"
+
+  try {
+    const orgData = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+    const currentSha = orgData.currentClaSha256 as string
+    const headSha = "pr-704-head-sha"
+
+    upsertMockPullRequest({
+      owner: "fiveonefour",
+      repo: "sdk",
+      number: 704,
+      headSha,
+      authorLogin: "external-contributor",
+      authorId: 1006,
+    })
+
+    // Initial recheck while active posts failure + prompt comment.
+    const first = await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: baseUrl,
+      installationId: 10001,
+    })
+    assertEqual(first.failedChecks, 1, "unsigned PR fails initially")
+    assertEqual(first.commentsCreated, 1, "unsigned PR gets prompt comment")
+
+    // Contributor's signature is inserted (e.g., catch-up import while active).
+    await sql`
+      INSERT INTO users (id, github_id, github_username, email, email_verified, email_source, avatar_url, name, role)
+      VALUES (
+        'user_ext_704', '1006', 'external-contributor', 'ext@example.com', false, 'none',
+        'https://avatars.githubusercontent.com/u/1006', 'External Contributor', 'contributor'
+      )
+      ON CONFLICT (github_id) DO NOTHING
+    `
+    await sql`
+      INSERT INTO cla_signatures (
+        id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+        assented, signed_at, github_user_id_at_signature, github_username,
+        email_at_signature, email_verified_at_signature, email_source,
+        session_jti, name, avatar_url
+      ) VALUES (
+        'sig_ext_704', 'org_1', 'user_ext_704', ${currentSha}, ${currentSha}, 'v1',
+        true, '2026-06-03T10:00:00.000Z', '1006', 'external-contributor',
+        'ext@example.com', false, 'none',
+        'test-session-ext-704', 'External Contributor', 'https://avatars.githubusercontent.com/u/1006'
+      )
+    `
+
+    // Recheck while active flips check to "CLA: Signed" and deletes the prompt comment.
+    const second = await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: baseUrl,
+      installationId: 10001,
+    })
+    assertEqual(second.error, null, "second recheck has no error")
+    assertEqual(second.passedCompliantChecks, 1, "PR converged to passing")
+    assertEqual(second.commentsDeleted, 1, "stale prompt comment removed")
+
+    const runs = getAllCheckRuns().filter((c) => c.head_sha === headSha)
+    const latest = runs[runs.length - 1]
+    assertEqual(latest?.conclusion, "success", "latest check conclusion is success")
+    assertEqual(latest?.output.title, "CLA: Signed", "latest check title is CLA: Signed")
+    assertEqual(
+      getAllComments().filter((c) => c.issue_number === 704).length,
+      0,
+      "no prompt comment left on PR"
+    )
+  } finally {
+    resetMockGitHub()
+    if (prevAppSlug === undefined) delete process.env.GITHUB_APP_SLUG
+    else process.env.GITHUB_APP_SLUG = prevAppSlug
+    if (prevUseReal === undefined) delete process.env.USE_REAL_GITHUB_APP
+    else process.env.USE_REAL_GITHUB_APP = prevUseReal
+  }
+})
+
+test("7c: deactivating org removes unconfigured-CLA prompt comment on /recheck", async (baseUrl) => {
+  await resetDb(baseUrl)
+
+  // Clear CLA on fiveonefour to simulate a newly installed org before CLA setup.
+  await sql`
+    UPDATE organizations
+    SET cla_text = '', cla_text_sha256 = NULL
+    WHERE github_org_slug = 'fiveonefour'
+  `
+
+  const { res: openRes, data: openData } = await sendWebhook(
+    baseUrl,
+    "pull_request",
+    makePrPayload({
+      action: "opened",
+      prAuthor: "external-contributor",
+      prAuthorId: 1006,
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      prNumber: 705,
+      installationId: 10001,
+    })
+  )
+  assertEqual(openRes.status, 200, "unconfigured PR webhook status")
+  assertEqual(openData.configRequired, true, "PR flagged as configRequired")
+  assert(
+    openData.comment?.commentMarkdown?.includes("CLA setup in progress"),
+    "unconfigured-CLA prompt comment posted"
+  )
+
+  await setOrgActiveForTest("fiveonefour", false)
+  const { res: recheckRes, data: recheckData } = await sendWebhook(baseUrl, "issue_comment", {
+    action: "created",
+    comment: { body: "/recheck", user: { login: "orgadmin" } },
+    issue: {
+      number: 705,
+      user: { login: "external-contributor", id: 1006 },
+      pull_request: { url: "https://api.github.com/repos/fiveonefour/sdk/pulls/705" },
+    },
+    repository: { owner: { login: "fiveonefour" }, name: "sdk" },
+    installation: { id: 10001 },
+  })
+  assertEqual(recheckRes.status, 200, "inactive /recheck status")
+  assertEqual(recheckData.check.status, "success", "inactive /recheck passes check")
+
+  const commentRes = await fetch(
+    `${baseUrl}/api/webhook/github?orgSlug=fiveonefour&repoName=sdk&prNumber=705`
+  )
+  const commentData = await commentRes.json()
+  assertEqual(commentData.comment, null, "unconfigured-CLA prompt comment removed on deactivate")
 })
 
 // ==========================================
