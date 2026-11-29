@@ -1,6 +1,9 @@
+import { and, eq, sql } from "drizzle-orm"
 import { start } from "workflow/api"
 import { getAppBaseUrl } from "@/lib/cla/signing"
+import { ensureDbReady } from "@/lib/db"
 import { trackWorkflowRun } from "@/lib/deferred-writes"
+import { orgMigrations } from "@/lib/db/schema"
 import {
   ensureMigratedUsers,
   getExistingSignersForOrg,
@@ -527,7 +530,6 @@ async function finalizeCatchUpStep(params: {
 }): Promise<{ transitioned: boolean; summary: CatchUpSummary }> {
   "use step"
 
-  const migration = await getMigrationForOrg(params.orgId, params.migrationId)
   const summary: CatchUpSummary = {
     status: "completed",
     importedSignatures: params.importedSignatures,
@@ -538,21 +540,31 @@ async function finalizeCatchUpStep(params: {
     completedAt: params.completedAt,
   }
 
-  const transitioned = await transitionMigration({
-    orgId: params.orgId,
-    migrationId: params.migrationId,
-    from: ["catching_up"],
-    to: "imported",
-    patch: {
+  const db = await ensureDbReady()
+  const now = new Date().toISOString()
+  const updated = await db
+    .update(orgMigrations)
+    .set({
+      status: "imported",
       catchUpSummary: summary as unknown as Record<string, unknown>,
       catchUpError: null,
-      ...(params.recheckRunId && !migration?.activationRecheckRunId
-        ? { activationRecheckRunId: params.recheckRunId }
+      updatedAt: now,
+      ...(params.recheckRunId
+        ? {
+            activationRecheckRunId: sql`coalesce(${orgMigrations.activationRecheckRunId}, ${params.recheckRunId})`,
+          }
         : {}),
-    },
-  })
+    })
+    .where(
+      and(
+        eq(orgMigrations.id, params.migrationId),
+        eq(orgMigrations.orgId, params.orgId),
+        eq(orgMigrations.status, "catching_up")
+      )
+    )
+    .returning()
 
-  return { transitioned: Boolean(transitioned), summary }
+  return { transitioned: updated.length > 0, summary }
 }
 finalizeCatchUpStep.maxRetries = 5
 

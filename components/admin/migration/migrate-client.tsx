@@ -1032,8 +1032,8 @@ function PeoplePanel({
                   className="mt-1 space-y-0.5 text-xs text-amber-500"
                   data-testid="migration-person-skipped"
                 >
-                  {person.skippedSignatures.map((skip) => (
-                    <li key={`${skip.revision}-${skip.signedAt}`}>
+                  {person.skippedSignatures.map((skip, index) => (
+                    <li key={`${skip.revision}-${skip.signedAt}-${index}`}>
                       Not imported: <code>{short(skip.revision)}</code> signed{" "}
                       {formatDate(skip.signedAt)} ·{" "}
                       {SKIPPED_SIGNATURE_REASONS[skip.reason] ?? skip.reason}
