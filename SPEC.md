@@ -81,6 +81,7 @@ This section is the behavior contract for UI routes.
 ### 6) Contributor signs/re-signs CLA
 
 - Signature is stored with org, user, full CLA hash, accepted hash, assent metadata, immutable GitHub ID at signing time, timestamp, email provenance, and session evidence fields.
+- Email provenance comes from the signer's last GitHub sign-in. The email is marked verified only when GitHub's `/user/emails` response says so, which requires the GitHub App's "Email addresses: Read-only" account permission. The public profile email is preferred when that response confirms it; otherwise the primary verified email is used. Without the permission, the public profile email (or a `users.noreply.github.com` placeholder) is stored unverified.
 - If `repo` + `pr` is provided, the signer must match that PR author before targeted PR sync is applied.
 - After signing/re-signing, the app schedules an async workflow to sync open PRs authored by that contributor in the org: latest CLA check runs are updated to success and stale CLA prompt comments are deleted.
 

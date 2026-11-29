@@ -8,6 +8,7 @@ Run CLA Bot in your own infrastructure with production-ready configuration.
 - pnpm
 - PostgreSQL
 - A GitHub App with user authorization enabled and "Expire user authorization tokens" turned on (provides both the user-OAuth and installation credentials)
+- The GitHub App's **Email addresses: Read-only** account permission. Without it, CLA Bot can't confirm a signer's email is verified, and signers with no public profile email are recorded with a `users.noreply.github.com` placeholder. If you add the permission to an existing App, each user approves it at their next GitHub sign-in, and their email is refreshed then; signatures made before that stay unverified.
 
 ## Required environment variables
 - `DATABASE_URL`
