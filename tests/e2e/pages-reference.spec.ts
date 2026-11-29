@@ -105,3 +105,33 @@ test("admin can export signers from the Signers tab", async ({ page, baseURL, co
   const download = await downloadPromise
   expect(download.suggestedFilename()).toMatch(/^fiveonefour-signers-\d{4}-\d{2}-\d{2}\.csv$/)
 })
+
+test("admin org tabs fit a phone screen as icons", async ({ page, baseURL, context }) => {
+  expect(baseURL).toBeTruthy()
+  await signInBrowser("admin", baseURL as string, context)
+  await page.setViewportSize({ width: 360, height: 800 })
+
+  await gotoStable(page, "/admin/fiveonefour?tab=signers")
+  await expect(page.getByTestId("signers-list")).toBeVisible()
+
+  const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+  expect(scrollWidth).toBeLessThanOrEqual(360)
+
+  // Labels are hidden on phones but stay the accessible name.
+  const bypassTab = page.getByRole("button", { name: /^Bypass \(\d+\)$/ })
+  await expect(bypassTab).toBeVisible()
+  await expect(bypassTab.getByText(/Bypass/)).toBeHidden()
+
+  await expect(page.getByRole("button", { name: /^Signers \(\d+\)$/ })).toHaveAttribute(
+    "aria-current",
+    "page"
+  )
+
+  // A production build can paint before hydration attaches the click
+  // handler, so retry the tap until navigation happens.
+  await expect(async () => {
+    await bypassTab.click()
+    await expect(page).toHaveURL(/tab=bypass/, { timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await expect(bypassTab).toHaveAttribute("aria-current", "page")
+})
