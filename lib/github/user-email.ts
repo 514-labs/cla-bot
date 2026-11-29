@@ -78,7 +78,8 @@ async function fetchGitHubUserEmails(
   fetchImpl: typeof fetch
 ): Promise<GitHubEmailEntry[] | null> {
   try {
-    const res = await fetchImpl(`${getGitHubApiBaseUrl()}/user/emails`, {
+    // 100 is GitHub's page maximum (default 30); one page covers any real account.
+    const res = await fetchImpl(`${getGitHubApiBaseUrl()}/user/emails?per_page=100`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: "application/vnd.github+json",

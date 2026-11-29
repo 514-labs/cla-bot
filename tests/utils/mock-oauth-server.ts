@@ -67,7 +67,7 @@ export function createMockFetch(scenario: MockOAuthScenario = "success") {
     }
 
     // GitHub user emails
-    if (urlStr === "https://api.github.com/user/emails") {
+    if (urlStr.split("?")[0] === "https://api.github.com/user/emails") {
       return mockJsonResponse(MOCK_GITHUB_EMAILS)
     }
 

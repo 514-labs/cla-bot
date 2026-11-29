@@ -76,7 +76,7 @@ describe("resolveGitHubEmail", () => {
     ).resolves.toEqual({ email: "jane@work.example", verified: true, source: "profile" })
 
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toMatch(/\/user\/emails$/)
+    expect(url).toMatch(/\/user\/emails\?per_page=100$/)
     expect(new Headers(init.headers).get("Authorization")).toBe("Bearer token-123")
   })
 
