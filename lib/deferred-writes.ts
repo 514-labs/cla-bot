@@ -6,6 +6,8 @@
  * count.
  */
 
+import { WorkflowRunNotFoundError } from "workflow/errors"
+
 const globalForDeferred = globalThis as unknown as { __pendingDeferredWrites?: Set<Promise<void>> }
 
 function pendingWrites(): Set<Promise<void>> {
@@ -16,9 +18,9 @@ function pendingWrites(): Set<Promise<void>> {
 }
 
 const noop = () => {}
+const DEFAULT_SETTLE_TIMEOUT_MS = 5000
 const TERMINAL_WORKFLOW_STATUSES = new Set(["completed", "failed", "cancelled"])
 const DEFAULT_WORKFLOW_POLL_INTERVAL_MS = 25
-const DEFAULT_WORKFLOW_TRACK_TIMEOUT_MS = 10_000
 
 type TrackableWorkflowRun = {
   readonly status?: Promise<string>
@@ -55,21 +57,28 @@ export function trackWorkflowRun(
   if (!firstCheck || typeof firstCheck.then !== "function") return
 
   const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_WORKFLOW_POLL_INTERVAL_MS
-  const maxWaitMs = options?.maxWaitMs ?? DEFAULT_WORKFLOW_TRACK_TIMEOUT_MS
+  const maxWaitMs = options?.maxWaitMs ?? DEFAULT_SETTLE_TIMEOUT_MS
   const settled = trackDeferredWrite()
 
   void (async () => {
     const deadline = Date.now() + maxWaitMs
     try {
-      let status = await firstCheck
-      while (!TERMINAL_WORKFLOW_STATUSES.has(status) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+      let pendingCheck: Promise<string> | undefined = firstCheck
+      while (pendingCheck) {
+        try {
+          const status = await pendingCheck
+          if (TERMINAL_WORKFLOW_STATUSES.has(status)) break
+        } catch (error) {
+          if (WorkflowRunNotFoundError.is(error)) break
+          // Transient world/IO error: retry until the deadline.
+        }
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remaining)))
         const nextCheck = run?.status
         if (!nextCheck || typeof nextCheck.then !== "function") break
-        status = await nextCheck
+        pendingCheck = nextCheck
       }
-    } catch {
-      // Run missing or world error; stop waiting rather than stalling test resets.
     } finally {
       settled()
     }
@@ -77,7 +86,7 @@ export function trackWorkflowRun(
 }
 
 /** Wait until every tracked deferred write has settled, or the timeout passes. */
-export async function settleDeferredWrites(timeoutMs = 5000): Promise<void> {
+export async function settleDeferredWrites(timeoutMs = DEFAULT_SETTLE_TIMEOUT_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs
   const writes = pendingWrites()
   while (writes.size > 0 && Date.now() < deadline) {

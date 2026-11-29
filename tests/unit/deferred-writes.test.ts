@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { WorkflowRunNotFoundError } from "workflow/errors"
 import { settleDeferredWrites, trackDeferredWrite, trackWorkflowRun } from "@/lib/deferred-writes"
 
 afterEach(() => {
@@ -87,14 +88,48 @@ describe("trackWorkflowRun", () => {
     expect(Date.now() - started).toBeLessThan(100)
   })
 
-  it("settles cleanly if polling run.status rejects", async () => {
+  it("settles immediately on WorkflowRunNotFoundError without retrying", async () => {
+    let polls = 0
     const run = {
       get status() {
-        return Promise.reject(new Error("run vanished"))
+        polls += 1
+        return Promise.reject(new WorkflowRunNotFoundError("wrun_missing"))
       },
     }
-    trackWorkflowRun(run, { pollIntervalMs: 5 })
+    trackWorkflowRun(run, { pollIntervalMs: 5, maxWaitMs: 500 })
     await expect(settleDeferredWrites(500)).resolves.toBeUndefined()
+    expect(polls).toBe(1)
+  })
+
+  it("retries transient status-read errors until the run reaches a terminal status", async () => {
+    let polls = 0
+    const run = {
+      get status() {
+        polls += 1
+        if (polls <= 2) {
+          return Promise.reject(new Error("transient EAGAIN"))
+        }
+        return Promise.resolve("completed")
+      },
+    }
+    trackWorkflowRun(run, { pollIntervalMs: 5, maxWaitMs: 500 })
+    await expect(settleDeferredWrites(500)).resolves.toBeUndefined()
+    expect(polls).toBe(3)
+  })
+
+  it("stops retrying persistent transient errors after maxWaitMs", async () => {
+    let polls = 0
+    const run = {
+      get status() {
+        polls += 1
+        return Promise.reject(new Error("persistent read error"))
+      },
+    }
+    const started = Date.now()
+    trackWorkflowRun(run, { pollIntervalMs: 5, maxWaitMs: 30 })
+    await expect(settleDeferredWrites(500)).resolves.toBeUndefined()
+    expect(Date.now() - started).toBeGreaterThanOrEqual(20)
+    expect(polls).toBeGreaterThanOrEqual(2)
   })
 
   it("is a no-op in production", async () => {
