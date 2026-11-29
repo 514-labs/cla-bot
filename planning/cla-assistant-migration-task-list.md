@@ -70,7 +70,7 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 - [x] `docs/admin/migrate-from-cla-assistant.md` (incl. revoked rule, recycled usernames, go-live order); FAQ; SPEC page row, behavior, scenarios.
 - [x] `docs/operator/deploy-on-my-infrastructure.md`: Blob store requirement.
-- [ ] Reply on #119 once shipped.
+- [x] Reply on #119 once shipped.
 
 ## Follow-ups
 
@@ -79,5 +79,5 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 ## Human-run
 
 - [x] Create a private Blob store and connect it to the Vercel project (Production + Preview).
-- [ ] Dry run on a test org with a real CLA Assistant export.
+- [x] Dry run on a test org with a real CLA Assistant export (ChambreSonore, 2026-11-29).
 - [ ] Prod smoke after each deploy.
