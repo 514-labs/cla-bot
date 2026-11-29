@@ -12,7 +12,8 @@
  *  - audit_events = append-only audit trail
  */
 
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm"
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm"
+import { resolvePaginationBounds } from "@/lib/pagination"
 import { ensureDbReady, resetDb } from "./index"
 import {
   auditEvents,
@@ -718,10 +719,102 @@ function currentVersionFirst(currentClaSha256: string | null) {
   return sql`(${claSignatures.claSha256} = ${currentClaSha256 ?? ""}) desc`
 }
 
-export async function getSignaturesByOrg(orgId: string, currentClaSha256: string | null) {
+type OrgSignerRow = {
+  id: string
+  userId: string
+  name: string
+  githubUsername: string
+  avatarUrl: string
+  signedAt: string
+  claSha256: string
+}
+
+export type SignerCounts = {
+  total: number
+  current: number
+  outdated: number
+}
+
+export type SignersPage = {
+  rows: OrgSignerRow[]
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+export type SignersPageOptions = {
+  page?: number
+  pageSize?: number
+  /** Precomputed item count for this group when caller already ran `getSignerCountsByOrg`. */
+  totalItems?: number
+}
+
+/**
+ * Exact distinct-user counts for an org's signers, split by whether the user
+ * has signed the org's current CLA sha256.
+ */
+export async function getSignerCountsByOrg(
+  orgId: string,
+  currentClaSha256: string | null
+): Promise<SignerCounts> {
+  const db = await ensureDbReady()
+  const currentExpr = currentClaSha256
+    ? sql<number>`count(distinct ${claSignatures.userId}) filter (where ${claSignatures.claSha256} = ${currentClaSha256})`
+    : sql<number>`0`
+
+  const rows = await db
+    .select({
+      total: sql<number>`count(distinct ${claSignatures.userId})`,
+      current: currentExpr,
+    })
+    .from(claSignatures)
+    .where(eq(claSignatures.orgId, orgId))
+
+  const total = Number(rows[0]?.total ?? 0)
+  const current = Number(rows[0]?.current ?? 0)
+  return {
+    total,
+    current,
+    outdated: Math.max(0, total - current),
+  }
+}
+
+/**
+ * One page of signers who have signed the org's current CLA version, newest
+ * first. Because `(org_id, user_id, cla_sha256)` is unique, each user has at
+ * most one matching row.
+ */
+export async function getCurrentSignersPage(
+  orgId: string,
+  currentClaSha256: string | null,
+  options: SignersPageOptions = {}
+): Promise<SignersPage> {
+  if (!currentClaSha256) {
+    const bounds = resolvePaginationBounds({
+      page: options.page,
+      pageSize: options.pageSize,
+      totalItems: 0,
+    })
+    return { rows: [], page: bounds.page, pageSize: bounds.pageSize, totalPages: bounds.totalPages }
+  }
+
+  const totalItems =
+    options.totalItems !== undefined
+      ? options.totalItems
+      : (await getSignerCountsByOrg(orgId, currentClaSha256)).current
+  const bounds = resolvePaginationBounds({
+    page: options.page,
+    pageSize: options.pageSize,
+    totalItems,
+  })
+
+  if (bounds.totalItems === 0) {
+    return { rows: [], page: bounds.page, pageSize: bounds.pageSize, totalPages: bounds.totalPages }
+  }
+
   const db = await ensureDbReady()
   const rows = await db
-    .selectDistinctOn([claSignatures.userId], {
+    .select({
       id: claSignatures.id,
       userId: claSignatures.userId,
       name: claSignatures.name,
@@ -731,15 +824,134 @@ export async function getSignaturesByOrg(orgId: string, currentClaSha256: string
       claSha256: claSignatures.claSha256,
     })
     .from(claSignatures)
-    .where(eq(claSignatures.orgId, orgId))
-    .orderBy(
-      claSignatures.userId,
-      currentVersionFirst(currentClaSha256),
-      desc(claSignatures.signedAt),
-      desc(claSignatures.id)
-    )
+    .where(and(eq(claSignatures.orgId, orgId), eq(claSignatures.claSha256, currentClaSha256)))
+    .orderBy(desc(claSignatures.signedAt), desc(claSignatures.id))
+    .limit(bounds.pageSize)
+    .offset(bounds.offset)
 
-  return rows.sort((a, b) => b.signedAt.localeCompare(a.signedAt))
+  return {
+    rows,
+    page: bounds.page,
+    pageSize: bounds.pageSize,
+    totalPages: bounds.totalPages,
+  }
+}
+
+/**
+ * CTE selecting each user's deciding signature for an org (current CLA first,
+ * then newest). Shared by outdated-only and all-signers paged queries.
+ */
+function decidingSignaturePerUser(
+  db: Awaited<ReturnType<typeof ensureDbReady>>,
+  orgId: string,
+  currentClaSha256: string | null
+) {
+  return db.$with("per_user").as(
+    db
+      .selectDistinctOn([claSignatures.userId], {
+        id: claSignatures.id,
+        userId: claSignatures.userId,
+        name: claSignatures.name,
+        githubUsername: claSignatures.githubUsername,
+        avatarUrl: claSignatures.avatarUrl,
+        signedAt: claSignatures.signedAt,
+        claSha256: claSignatures.claSha256,
+      })
+      .from(claSignatures)
+      .where(eq(claSignatures.orgId, orgId))
+      .orderBy(
+        claSignatures.userId,
+        currentVersionFirst(currentClaSha256),
+        desc(claSignatures.signedAt),
+        desc(claSignatures.id)
+      )
+  )
+}
+
+/**
+ * One page of signers whose deciding signature is NOT on the org's current CLA
+ * version, ordered by newest signature first.
+ */
+export async function getOutdatedSignersPage(
+  orgId: string,
+  currentClaSha256: string | null,
+  options: SignersPageOptions = {}
+): Promise<SignersPage> {
+  const totalItems =
+    options.totalItems !== undefined
+      ? options.totalItems
+      : (await getSignerCountsByOrg(orgId, currentClaSha256)).outdated
+  const bounds = resolvePaginationBounds({
+    page: options.page,
+    pageSize: options.pageSize,
+    totalItems,
+  })
+
+  if (bounds.totalItems === 0) {
+    return { rows: [], page: bounds.page, pageSize: bounds.pageSize, totalPages: bounds.totalPages }
+  }
+
+  const db = await ensureDbReady()
+  const perUser = decidingSignaturePerUser(db, orgId, currentClaSha256)
+
+  const baseQuery = db.with(perUser).select().from(perUser)
+  const filteredQuery = currentClaSha256
+    ? baseQuery.where(ne(perUser.claSha256, currentClaSha256))
+    : baseQuery
+
+  const rows = await filteredQuery
+    .orderBy(desc(perUser.signedAt), desc(perUser.id))
+    .limit(bounds.pageSize)
+    .offset(bounds.offset)
+
+  return {
+    rows,
+    page: bounds.page,
+    pageSize: bounds.pageSize,
+    totalPages: bounds.totalPages,
+  }
+}
+
+/**
+ * One page across all distinct signers for an org (each user represented by
+ * their deciding signature: current CLA first, else newest), ordered newest first.
+ */
+export async function getAllSignersPage(
+  orgId: string,
+  currentClaSha256: string | null,
+  options: SignersPageOptions = {}
+): Promise<SignersPage> {
+  const totalItems =
+    options.totalItems !== undefined
+      ? options.totalItems
+      : (await getSignerCountsByOrg(orgId, currentClaSha256)).total
+  const bounds = resolvePaginationBounds({
+    page: options.page,
+    pageSize: options.pageSize,
+    totalItems,
+  })
+
+  if (bounds.totalItems === 0) {
+    return { rows: [], page: bounds.page, pageSize: bounds.pageSize, totalPages: bounds.totalPages }
+  }
+
+  const db = await ensureDbReady()
+  const perUser = decidingSignaturePerUser(db, orgId, currentClaSha256)
+
+  const rows = await db
+    .with(perUser)
+    .select()
+    .from(perUser)
+    .orderBy(desc(perUser.signedAt), desc(perUser.id))
+    .limit(bounds.pageSize)
+    .offset(bounds.offset)
+
+  return {
+    rows,
+    page: bounds.page,
+    pageSize: bounds.pageSize,
+    totalPages: bounds.totalPages,
+  }
 }
 
 /**

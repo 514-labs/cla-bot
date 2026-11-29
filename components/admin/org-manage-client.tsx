@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SignerExportMenu } from "@/components/admin/signer-export-menu"
+import { SignersPagination } from "@/components/admin/signers-pagination"
 import {
   ORG_MANAGE_DEFAULT_TAB,
   type OrgManageTab,
@@ -55,6 +56,19 @@ type Signer = {
   claSha256: string
 }
 
+type SignersPage = {
+  rows: Signer[]
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+type SignerCounts = {
+  total: number
+  current: number
+  outdated: number
+}
+
 type ManagedOrg = {
   id: string
   name: string
@@ -96,7 +110,9 @@ type ClaEditViewMode = "edit" | "split" | "preview"
 
 type OrgManageClientProps = {
   org: ManagedOrg
-  signers: Signer[]
+  signerCounts: SignerCounts
+  currentSignersPage: SignersPage
+  outdatedSignersPage: SignersPage
   archives: ClaArchive[]
   archiveSignerCounts: Record<string, number>
   bypassAccounts: BypassAccount[]
@@ -107,7 +123,9 @@ type OrgManageClientProps = {
 
 export function OrgManageClient({
   org,
-  signers,
+  signerCounts,
+  currentSignersPage,
+  outdatedSignersPage,
   archives,
   archiveSignerCounts,
   bypassAccounts,
@@ -153,13 +171,7 @@ export function OrgManageClient({
   const [isAddingBypass, startAddBypassTransition] = useTransition()
   const [isRemovingBypass, startRemoveBypassTransition] = useTransition()
 
-  const currentVersionSigners = useMemo(
-    () =>
-      signers.filter(
-        (signature) => Boolean(currentClaSha256) && signature.claSha256 === currentClaSha256
-      ),
-    [signers, currentClaSha256]
-  )
+  const currentVersionSigners = currentSignersPage.rows
 
   const orgManageTabs: {
     id: OrgManageTab
@@ -168,7 +180,7 @@ export function OrgManageClient({
     icon: typeof FileEdit
   }[] = [
     { id: "cla", testId: "tab-cla", label: "CLA Agreement", icon: FileEdit },
-    { id: "signers", testId: "tab-signers", label: `Signers (${signers.length})`, icon: Users },
+    { id: "signers", testId: "tab-signers", label: `Signers (${signerCounts.total})`, icon: Users },
     {
       id: "archives",
       testId: "tab-versions",
@@ -183,11 +195,7 @@ export function OrgManageClient({
     },
   ]
 
-  const outdatedSigners = useMemo(
-    () =>
-      signers.filter((signature) => !currentClaSha256 || signature.claSha256 !== currentClaSha256),
-    [signers, currentClaSha256]
-  )
+  const outdatedSigners = outdatedSignersPage.rows
   const userBypassAccounts = useMemo(
     () => bypassAccounts.filter((entry) => entry.bypassKind === "user"),
     [bypassAccounts]
@@ -644,7 +652,7 @@ export function OrgManageClient({
         <Card>
           <CardContent className="py-4 text-center">
             <p className="text-2xl font-bold text-foreground" data-testid="signer-count">
-              {signers.length}
+              {signerCounts.total}
             </p>
             <p className="text-xs text-muted-foreground">Total Signers</p>
           </CardContent>
@@ -652,7 +660,7 @@ export function OrgManageClient({
         <Card>
           <CardContent className="py-4 text-center">
             <p className="text-2xl font-bold text-primary" data-testid="current-signer-count">
-              {currentVersionSigners.length}
+              {signerCounts.current}
             </p>
             <p className="text-xs text-muted-foreground">Signed Current CLA</p>
           </CardContent>
@@ -908,10 +916,10 @@ export function OrgManageClient({
                 Contributors grouped by their latest signature status for {org.name}.
               </CardDescription>
             </div>
-            <SignerExportMenu orgSlug={org.githubOrgSlug} disabled={signers.length === 0} />
+            <SignerExportMenu orgSlug={org.githubOrgSlug} disabled={signerCounts.total === 0} />
           </CardHeader>
           <CardContent>
-            {signers.length === 0 ? (
+            {signerCounts.total === 0 ? (
               <div className="py-12 text-center">
                 <Users className="mx-auto mb-4 h-12 w-12 text-muted-foreground" />
                 <p className="text-sm text-muted-foreground">No one has signed the CLA yet.</p>
@@ -922,11 +930,11 @@ export function OrgManageClient({
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-foreground">Current Version</h3>
                     <Badge className="border-primary/30 bg-primary/10 text-primary">
-                      {currentVersionSigners.length}
+                      {signerCounts.current}
                     </Badge>
                   </div>
 
-                  {currentVersionSigners.length === 0 ? (
+                  {signerCounts.current === 0 ? (
                     <div className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
                       No contributors have signed the latest CLA yet.
                     </div>
@@ -980,17 +988,26 @@ export function OrgManageClient({
                       ))}
                     </div>
                   )}
+                  <SignersPagination
+                    param="currentPage"
+                    page={currentSignersPage.page}
+                    pageSize={currentSignersPage.pageSize}
+                    totalPages={currentSignersPage.totalPages}
+                    total={signerCounts.current}
+                    testId="signers-current-pagination"
+                    label="Current version signer pages"
+                  />
                 </section>
 
                 <section className="space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-foreground">Outdated Versions</h3>
                     <Badge variant="outline" className="border-amber-500/30 text-amber-500">
-                      {outdatedSigners.length}
+                      {signerCounts.outdated}
                     </Badge>
                   </div>
 
-                  {outdatedSigners.length === 0 ? (
+                  {signerCounts.outdated === 0 ? (
                     <div className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
                       No contributors are currently outdated.
                     </div>
@@ -1045,13 +1062,22 @@ export function OrgManageClient({
                       ))}
                     </div>
                   )}
+                  <SignersPagination
+                    param="outdatedPage"
+                    page={outdatedSignersPage.page}
+                    pageSize={outdatedSignersPage.pageSize}
+                    totalPages={outdatedSignersPage.totalPages}
+                    total={signerCounts.outdated}
+                    testId="signers-outdated-pagination"
+                    label="Outdated version signer pages"
+                  />
                 </section>
               </div>
             )}
 
-            {Boolean(currentClaSha256) && outdatedSigners.length > 0 && (
+            {Boolean(currentClaSha256) && signerCounts.outdated > 0 && (
               <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm text-amber-500">
-                {outdatedSigners.length} signer{outdatedSigners.length > 1 ? "s are" : " is"} on an
+                {signerCounts.outdated} signer{signerCounts.outdated > 1 ? "s are" : " is"} on an
                 older version and will need to re-sign.
               </div>
             )}

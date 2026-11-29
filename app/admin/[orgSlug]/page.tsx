@@ -5,18 +5,27 @@ import { Card, CardContent } from "@/components/ui/card"
 import {
   getArchivesByOrg,
   getBypassAccountsByOrg,
+  getCurrentSignersPage,
+  getOutdatedSignersPage,
   getSignerCountsByClaSha,
-  getSignaturesByOrg,
+  getSignerCountsByOrg,
 } from "@/lib/db/queries"
 import { ORG_MANAGE_DEFAULT_TAB, parseOrgManageTab } from "@/lib/admin/org-manage-tabs"
+import { parsePageSearchParam, SIGNERS_DEFAULT_PAGE_SIZE } from "@/lib/pagination"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
+
+type OrgManageSearchParams = {
+  tab?: string | string[]
+  currentPage?: string | string[]
+  outdatedPage?: string | string[]
+}
 
 export default async function OrgManagePage({
   params,
   searchParams,
 }: {
   params: Promise<{ orgSlug: string }>
-  searchParams?: Promise<{ tab?: string | string[] }> | { tab?: string | string[] }
+  searchParams?: Promise<OrgManageSearchParams> | OrgManageSearchParams
 }) {
   const { orgSlug } = await params
   const query = (await searchParams) ?? {}
@@ -71,11 +80,23 @@ export default async function OrgManagePage({
   }
 
   const { org } = access
-  const [signers, archives, archiveSignerCounts, bypassAccounts] = await Promise.all([
-    getSignaturesByOrg(org.id, org.claTextSha256),
+  const [signerCounts, archives, archiveSignerCounts, bypassAccounts] = await Promise.all([
+    getSignerCountsByOrg(org.id, org.claTextSha256),
     getArchivesByOrg(org.id),
     getSignerCountsByClaSha(org.id),
     getBypassAccountsByOrg(org.id),
+  ])
+  const [currentSignersPage, outdatedSignersPage] = await Promise.all([
+    getCurrentSignersPage(org.id, org.claTextSha256, {
+      page: parsePageSearchParam(query.currentPage),
+      pageSize: SIGNERS_DEFAULT_PAGE_SIZE,
+      totalItems: signerCounts.current,
+    }),
+    getOutdatedSignersPage(org.id, org.claTextSha256, {
+      page: parsePageSearchParam(query.outdatedPage),
+      pageSize: SIGNERS_DEFAULT_PAGE_SIZE,
+      totalItems: signerCounts.outdated,
+    }),
   ])
 
   return (
@@ -84,7 +105,9 @@ export default async function OrgManagePage({
       <main className="flex-1">
         <OrgManageClient
           org={org}
-          signers={signers}
+          signerCounts={signerCounts}
+          currentSignersPage={currentSignersPage}
+          outdatedSignersPage={outdatedSignersPage}
           archives={archives}
           archiveSignerCounts={archiveSignerCounts}
           bypassAccounts={bypassAccounts}
