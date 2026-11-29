@@ -161,6 +161,28 @@ export function OrgManageClient({
     [signers, currentClaSha256]
   )
 
+  const orgManageTabs: {
+    id: OrgManageTab
+    testId: string
+    label: string
+    icon: typeof FileEdit
+  }[] = [
+    { id: "cla", testId: "tab-cla", label: "CLA Agreement", icon: FileEdit },
+    { id: "signers", testId: "tab-signers", label: `Signers (${signers.length})`, icon: Users },
+    {
+      id: "archives",
+      testId: "tab-versions",
+      label: `Archives (${archives.length})`,
+      icon: History,
+    },
+    {
+      id: "bypass",
+      testId: "tab-bypass",
+      label: `Bypass (${bypassAccounts.length})`,
+      icon: UserPlus,
+    },
+  ]
+
   const outdatedSigners = useMemo(
     () =>
       signers.filter((signature) => !currentClaSha256 || signature.claSha256 !== currentClaSha256),
@@ -668,58 +690,30 @@ export function OrgManageClient({
       </div>
 
       <div className="mb-6 flex gap-1 rounded-lg border bg-secondary p-1">
-        <button
-          type="button"
-          data-testid="tab-cla"
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
-            activeTab === "cla"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          onClick={() => handleTabChange("cla")}
-        >
-          <FileEdit className="h-4 w-4" />
-          CLA Agreement
-        </button>
-        <button
-          type="button"
-          data-testid="tab-signers"
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
-            activeTab === "signers"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          onClick={() => handleTabChange("signers")}
-        >
-          <Users className="h-4 w-4" />
-          Signers ({signers.length})
-        </button>
-        <button
-          type="button"
-          data-testid="tab-versions"
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
-            activeTab === "archives"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          onClick={() => handleTabChange("archives")}
-        >
-          <History className="h-4 w-4" />
-          Archives ({archives.length})
-        </button>
-        <button
-          type="button"
-          data-testid="tab-bypass"
-          className={`flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
-            activeTab === "bypass"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          onClick={() => handleTabChange("bypass")}
-        >
-          <UserPlus className="h-4 w-4" />
-          Bypass ({bypassAccounts.length})
-        </button>
+        {orgManageTabs.map((tab) => {
+          const TabIcon = tab.icon
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              data-testid={tab.testId}
+              // Phones show only the icon, so the full label stays available
+              // to screen readers and as a tooltip.
+              aria-label={tab.label}
+              title={tab.label}
+              aria-pressed={activeTab === tab.id}
+              className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors ${
+                activeTab === tab.id
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => handleTabChange(tab.id)}
+            >
+              <TabIcon className="h-[18px] w-[18px] shrink-0 md:h-4 md:w-4" aria-hidden="true" />
+              <span className="hidden md:inline">{tab.label}</span>
+            </button>
+          )
+        })}
       </div>
 
       {activeTab === "cla" && (
