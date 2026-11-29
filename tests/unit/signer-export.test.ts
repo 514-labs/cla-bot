@@ -24,6 +24,8 @@ function row(overrides: Partial<SignerExportSourceRow>): SignerExportSourceRow {
     signedAt: "2026-01-01T00:00:00.000Z",
     claSha256: CURRENT_SHA,
     consentTextVersion: "v1",
+    source: "signed",
+    migratedAt: null,
     ...overrides,
   }
 }
@@ -109,6 +111,10 @@ describe("formatCsvCell", () => {
     expect(formatCsvCell(" padded ")).toBe('" padded "')
   })
 
+  it("writes an empty cell for a missing value, like a migrated row's consent version", () => {
+    expect(formatCsvCell(null)).toBe("")
+  })
+
   it("neutralizes spreadsheet formulas", () => {
     expect(formatCsvCell('=HYPERLINK("http://x")')).toBe('"\'=HYPERLINK(""http://x"")"')
     expect(formatCsvCell("+1")).toBe("'+1")
@@ -127,13 +133,33 @@ describe("toSignerExportCsv", () => {
     expect(csv.startsWith("﻿")).toBe(true)
     const lines = csv.slice(1).split("\r\n")
     expect(lines[0]).toBe(
-      "github_user_id,github_username,name,email,email_verified,signed_at,cla_version,cla_sha256,is_current_version,is_latest_for_user,consent_text_version"
+      "github_user_id,github_username,name,email,email_verified,signed_at,cla_version,cla_sha256,is_current_version,is_latest_for_user,consent_text_version,source,migrated_at"
     )
     expect(lines[1]).toBe(
-      `1001,jane,"Doe, Jane",jane@example.com,true,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,v1`
+      `1001,jane,"Doe, Jane",jane@example.com,true,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,v1,signed,`
     )
     expect(lines[2]).toBe("")
     expect(lines).toHaveLength(3)
+  })
+
+  it("marks migrated rows with their source and migration time", () => {
+    const csv = toSignerExportCsv(
+      buildSignerExportRecords(
+        [
+          row({
+            consentTextVersion: null,
+            emailAtSignature: "",
+            emailVerifiedAtSignature: false,
+            source: "migrated",
+            migratedAt: "2026-11-28T12:00:00.000Z",
+          }),
+        ],
+        CURRENT_SHA
+      )
+    )
+    expect(csv.slice(1).split("\r\n")[1]).toBe(
+      `1001,jane,Jane Doe,,false,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,,migrated,2026-11-28T12:00:00.000Z`
+    )
   })
 
   it("writes only the header when there are no signatures", () => {

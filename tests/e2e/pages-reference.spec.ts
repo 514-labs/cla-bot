@@ -55,6 +55,15 @@ test("home page renders core navigation", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Install GitHub App" })).toBeVisible()
 })
 
+test("content security policy lets the browser upload migration files to Vercel Blob", async ({
+  request,
+}) => {
+  const response = await request.get("/")
+  const csp = response.headers()["content-security-policy"] ?? ""
+  const connectSrc = csp.split(";").find((directive) => directive.trim().startsWith("connect-src"))
+  expect(connectSrc).toContain("https://vercel.com/api/blob/")
+})
+
 test("sign-in page sanitizes external returnTo", async ({ page }) => {
   await gotoStable(page, "/auth/signin?returnTo=https://evil.example/path")
   const cta = page.getByRole("link", { name: "Continue with GitHub" })
@@ -190,5 +199,95 @@ test("admin can page through a long signer list", async ({ page, baseURL, contex
     await sql`DELETE FROM cla_signatures WHERE id LIKE 'sig_page_%'`
     await sql`DELETE FROM users WHERE id LIKE 'user_page_%'`
     await sql.end()
+  }
+})
+
+test("org header fits Deactivate, Copy link and Migrate on one phone row", async ({
+  page,
+  baseURL,
+  context,
+}) => {
+  expect(baseURL).toBeTruthy()
+  await signInBrowser("admin", baseURL as string, context)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await gotoStable(page, "/admin/fiveonefour")
+
+  const toggle = page.getByTestId("toggle-active-btn")
+  const copy = page.getByRole("button", { name: "Copy link" })
+  const migrate = page.getByTestId("migrate-menu-trigger")
+  await expect(migrate).toBeVisible()
+  const boxes = await Promise.all([toggle, copy, migrate].map((locator) => locator.boundingBox()))
+  const tops = boxes.map((box) => Math.round(box?.y ?? -1))
+  expect(new Set(tops).size, `buttons share one row: ${tops.join(",")}`).toBe(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+
+  await expect(async () => {
+    await migrate.click()
+    await expect(page.getByTestId("migrate-from-cla-assistant")).toBeVisible({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  await expect(page.getByTestId("migrate-from-cla-assistant")).toHaveAttribute(
+    "href",
+    "/admin/fiveonefour/migrate"
+  )
+})
+
+test("new org shows the CLA Assistant callout until dismissed", async ({
+  page,
+  baseURL,
+  context,
+}) => {
+  expect(baseURL).toBeTruthy()
+  const sql = postgres(requireTestDatabaseUrl())
+  try {
+    await sql`DELETE FROM cla_signatures WHERE org_id = 'org_2'`
+    await sql`DELETE FROM cla_archives WHERE org_id = 'org_2'`
+    await sql`UPDATE organizations SET cla_text = '', cla_text_sha256 = NULL WHERE id = 'org_2'`
+
+    await signInBrowser("admin", baseURL as string, context)
+    await gotoStable(page, "/admin/moose-stack")
+    const callout = page.getByTestId("migration-callout")
+    await expect(callout).toBeVisible()
+    await expect(callout.getByRole("link", { name: "Migrate from CLA Assistant" })).toHaveAttribute(
+      "href",
+      "/admin/moose-stack/migrate"
+    )
+
+    await expect(async () => {
+      await page.getByTestId("migration-callout-dismiss").click()
+      await expect(callout).toBeHidden({ timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await page.reload()
+    await expect(page.getByTestId("tab-signers")).toBeVisible()
+    await expect(page.getByTestId("migration-callout")).toHaveCount(0)
+
+    await gotoStable(page, "/admin/fiveonefour")
+    await expect(page.getByTestId("tab-signers")).toBeVisible()
+    await expect(page.getByTestId("migration-callout")).toHaveCount(0)
+  } finally {
+    await sql.end()
+    await resetTestDatabase()
+  }
+})
+
+test("org page links back to a migration in progress", async ({ page, baseURL, context }) => {
+  expect(baseURL).toBeTruthy()
+  const sql = postgres(requireTestDatabaseUrl())
+  try {
+    const now = new Date().toISOString()
+    await sql`
+      INSERT INTO org_migrations (id, org_id, created_by_user_id, status, created_at, updated_at)
+      VALUES ('mig_e2e_banner', 'org_1', 'user_1', 'awaiting_review', ${now}, ${now})
+    `
+    await signInBrowser("admin", baseURL as string, context)
+    await gotoStable(page, "/admin/fiveonefour")
+    const banner = page.getByTestId("migration-banner")
+    await expect(banner).toContainText("waiting for your review")
+    await expect(banner.getByRole("link", { name: "Continue" })).toHaveAttribute(
+      "href",
+      "/admin/fiveonefour/migrate"
+    )
+  } finally {
+    await sql.end()
+    await resetTestDatabase()
   }
 })

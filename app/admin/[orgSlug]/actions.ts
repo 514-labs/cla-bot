@@ -18,6 +18,7 @@ import {
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 import { getBaseUrlFromHeaders } from "@/lib/cla/signing"
 import { trackWorkflowRun } from "@/lib/deferred-writes"
+import { recordActivationRecheck } from "@/lib/migration/service"
 import { runClaRecheckWorkflow } from "@/workflows/cla-recheck"
 import { formatBypassActorLogin, normalizeBypassActorSlug } from "@/lib/bypass"
 
@@ -149,6 +150,14 @@ export async function toggleOrganizationActiveAction(input: unknown): Promise<Ac
       githubUsername: access.user.githubUsername ?? null,
     },
   })
+
+  if (isActive) {
+    try {
+      await recordActivationRecheck(org.id, recheck.recheckRunId)
+    } catch (error) {
+      console.error("Failed to record the activation recheck on the migration:", error)
+    }
+  }
 
   await createAuditEvent({
     eventType: "organization.activation_changed",

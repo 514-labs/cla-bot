@@ -41,6 +41,8 @@ const nextConfig = {
       "https://va.vercel-scripts.com",
       "https://vitals.vercel-insights.com",
       "https://*.c15t.dev",
+      // Signer migration uploads go straight from the browser to Vercel Blob.
+      "https://vercel.com/api/blob/",
     ]
 
     const csp = [

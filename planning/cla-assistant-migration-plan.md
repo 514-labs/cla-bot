@@ -61,11 +61,11 @@ Go live, in order. Each step unlocks when the previous one is done:
 
 ## Data model (one Drizzle migration)
 
-New tables (all queries scoped by `(id, org_id)`):
+New tables (all queries scoped by `(id, org_id)`; prefixed `org_` so they aren't confused with Drizzle's own migrations table):
 
-- `migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `catch_up_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, `kind`: `initial` | `catch_up`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `catch_up_error`, `catch_up_summary` jsonb, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`, `files_deleted_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')` (so `import_failed` remains non-terminal).
-- `migration_versions`: `id`, `migration_id`, `sha256`, `cla_text`, `sources` jsonb (gist url, revision, file name per gist sharing that text), `status` (`fetched` | `missing`), `signature_count`, `first_signed_at`, `last_signed_at`.
-- `migration_people`: `id`, `migration_id`, `username_in_file`, `github_user_id`, `github_login`, `github_created_at`, `name`, `avatar_url`, `result` (`current` | `must_sign_again` | `skipped`), `skip_reason`, `newest_version_id`, `signatures` jsonb, `first_signed_at`.
+- `org_migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `catch_up_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, `kind`: `initial` | `catch_up`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `catch_up_error`, `catch_up_summary` jsonb, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`, `files_deleted_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')` (so `import_failed` remains non-terminal).
+- `org_migration_versions`: `id`, `migration_id`, `sha256`, `cla_text`, `sources` jsonb (gist url, revision, file name per gist sharing that text), `status` (`fetched` | `missing`), `signature_count`, `first_signed_at`, `last_signed_at`.
+- `org_migration_people`: `id`, `migration_id`, `username_in_file`, `github_user_id`, `github_login`, `github_created_at`, `name`, `avatar_url`, `result` (`current` | `must_sign_again` | `skipped`), `skip_reason`, `newest_version_id`, `signatures` jsonb, `first_signed_at`.
 
 Changed tables:
 
@@ -74,6 +74,8 @@ Changed tables:
 - Schema probe and resets: add new tables to `REQUIRED_TABLES`/`assertMigrationsApplied` (`lib/db/migration-probe.ts`, `lib/db/index.ts`) and truncate lists (`lib/db/index.ts:171`, `tests/utils/db-reset.ts:109`).
 
 Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` (⇄ `import_failed`) → `imported` ⇄ `catching_up` → `completed`. Terminal: `completed`, `cancelled`, `expired`, `failed`, `undone`. Every transition is compare-and-set on the expected prior status. `POST /create` first expires any stale `awaiting_review` row past `expires_at` (freeing the partial unique index) and retries pending file deletes before inserting. Upload token and file registration are allowed in `draft` or `awaiting_review` for initial exports, and in `imported` for catch-up exports (409 while `analyzing`, `importing`, `import_failed`, or `catching_up`). `POST /analyze` increments `analysis_generation` and passes it, with a snapshot of the initial file list, to the run; every analyze write checks `analysis_generation = $gen`, so a stale run can't overwrite a newer one (ABA). Persisting replaces the migration's versions and people in one transaction. If `import` fails, status becomes `import_failed` (non-terminal; staged files kept): because import steps are idempotent, the admin can retry import (CAS `import_failed → importing`) or undo (allowed from `import_failed` with the same transaction rules). Catch-up transitions `imported → catching_up → imported` via one short catch-up workflow (reads the newly uploaded catch-up files, fetches any new gist revisions too, resolves new users, imports new signatures onto their fetched archives without changing the current CLA, records new versions and their signers in `catch_up_summary` so those signers show as outdated until re-signing, handles missing revisions in two passes: the catch-up request carries `acknowledgedMissingVersions`; if the workflow finds missing revisions and the request did not acknowledge them, it imports nothing, returns to `imported` with the missing revisions and affected people in `catch_up_summary`, and the admin re-runs catch-up with the acknowledgment, and re-reads `org.isActive` after import to start one `runClaRecheckWorkflow` if active). If catch-up fails, it returns `catching_up → imported` with `catch_up_error` and a `migration.catch_up_failed` audit event so the admin can retry and is never stranded. While `catching_up`, undo, finish, uploads and another catch-up return 409.
+
+**No interactive transactions.** Production uses the Neon HTTP driver (`lib/db/index.ts`), which can't run `db.transaction`; tests use postgres-js, which can, so a transaction would pass tests and fail in production. Every "one transaction" in this plan is a single SQL statement with CTEs (`lib/db/migration-queries.ts`: `saveAnalysis`, `undoMigration`), which Postgres runs atomically on both drivers. Inside one statement every CTE sees the same snapshot, so later CTEs exclude rows earlier ones delete instead of relying on visibility.
 
 ## Import rules
 
@@ -86,9 +88,11 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` (⇄ `im
 7. Same person + same sha from several rows → one signature, earliest non-revoked date.
 8. Person already signed that sha in CLA Bot → CLA Bot row kept, migrated row not written.
 9. `repo_owner` values that don't match the org slug → warning listing them (not blocking; orgs get renamed).
-10. `gist_url` must be `https://gist.github.com/...`; gist id `/^[0-9a-f]+$/i`; revision `/^[0-9a-f]{40}$/i`.
+10. `gist_url` must be `https://gist.github.com/[<owner>/]<id>` (owner optional) or `https://api.github.com/gists/<id>` (see rule 14); gist id `/^[0-9a-f]+$/i`; revision `/^[0-9a-f]{40}$/i`.
 11. Missing or unreachable gist revisions are recorded as `missing` versions (never silently dropped): shown prominently in Agreements, their signatures listed in People as `skipped` (`missing_version`), and `POST /confirm` requires explicit admin acknowledgment (`acknowledgedMissingVersions: true`) whenever any missing version exists.
 12. Batch writes use `crypto.randomUUID()` ids and `onConflictDoNothing`, so retries are safe.
+13. The latest revision of every gist in the files is fetched too (`GET /gists/{id}`, its `history[0]`), even if nobody signed it yet. It counts as a version (its archive `created_at` is the revision's commit time, since nobody signed it) and decides which version becomes current, so people who only signed older revisions are asked to sign again, as CLA Assistant would.
+14. Gist URLs come in two forms: `https://gist.github.com/<owner>/<id>` (owner optional; what admins link) and `https://api.github.com/gists/<id>` (used in CLA Assistant's own test fixtures). Both are accepted; nothing else is.
 
 ## Security
 
@@ -123,6 +127,10 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` (⇄ `im
 | Human-run | Create private Blob store; dry run with a real CLA Assistant export on a test org; prod smoke after each deploy |
 
 `@workflow/vitest` is dropped: with short workflows and no sleep, integration covers them.
+
+## Data shape confirmed against CLA Assistant's tests
+
+`src/tests/client/controller/SettingsCtrl.spec.js` builds export rows from stored signatures: `signed_at` comes from `created_at` (ISO, may have no milliseconds), `org_cla` can be the string `"true"`/`"false"`, `gist_name` is the first non-`metadata` file of the gist, custom fields are added under their key in JSON and their `title` as the CSV header, and gist history entries carry `version` and `committed_at`.
 
 ## Spike findings (2026-11-28)
 

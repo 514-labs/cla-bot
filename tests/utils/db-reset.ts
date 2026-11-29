@@ -106,7 +106,7 @@ export async function resetTestDatabase(options: { serverBaseUrl?: string } = {}
 
   const claHash = sha256Hex(DEFAULT_CLA_MARKDOWN)
 
-  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, organizations, users CASCADE`
+  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, org_migration_people, org_migration_versions, org_migrations, organizations, users CASCADE`
 
   const users = [
     {
@@ -303,13 +303,9 @@ async function ensureTestSchemaCompatibility() {
   await sql`ALTER TABLE cla_signatures ADD COLUMN IF NOT EXISTS ip_hash text`
   await sql`ALTER TABLE cla_signatures ADD COLUMN IF NOT EXISTS user_agent text`
   await sql`UPDATE cla_signatures SET accepted_sha256 = cla_sha256 WHERE accepted_sha256 IS NULL`
-  await sql`UPDATE cla_signatures SET consent_text_version = 'v1' WHERE consent_text_version IS NULL`
   await sql`UPDATE cla_signatures AS sig SET github_user_id_at_signature = u.github_id FROM users AS u WHERE sig.user_id = u.id AND sig.github_user_id_at_signature IS NULL`
   await sql`UPDATE cla_signatures SET github_user_id_at_signature = CONCAT('legacy_', user_id) WHERE github_user_id_at_signature IS NULL`
-  await sql`UPDATE cla_signatures SET session_jti = CONCAT('legacy-session-', id) WHERE session_jti IS NULL`
   await sql`ALTER TABLE cla_signatures ALTER COLUMN accepted_sha256 SET NOT NULL`
-  await sql`ALTER TABLE cla_signatures ALTER COLUMN consent_text_version SET NOT NULL`
   await sql`ALTER TABLE cla_signatures ALTER COLUMN github_user_id_at_signature SET NOT NULL`
-  await sql`ALTER TABLE cla_signatures ALTER COLUMN session_jti SET NOT NULL`
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS cla_signatures_org_user_sha_idx ON cla_signatures (org_id, user_id, cla_sha256)`
 }

@@ -116,6 +116,7 @@ async function assertMigrationsApplied() {
           to_regclass('org_cla_bypass_accounts') AS org_cla_bypass_accounts,
           to_regclass('webhook_deliveries') AS webhook_deliveries,
           to_regclass('audit_events') AS audit_events,
+          to_regclass('org_migrations') AS org_migrations,
           (
             SELECT 1
             FROM information_schema.tables
@@ -168,7 +169,7 @@ export async function ensureDbReady(): Promise<Database> {
  */
 export async function resetDb(): Promise<void> {
   const sql = createRawSql(getDatabaseUrl())
-  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, organizations, users CASCADE`
+  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, org_migration_people, org_migration_versions, org_migrations, organizations, users CASCADE`
   const { seedDatabase } = await import("./seed")
   await seedDatabase(db)
 }

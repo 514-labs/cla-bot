@@ -14,6 +14,7 @@ export const REQUIRED_TABLES = [
   "org_cla_bypass_accounts",
   "webhook_deliveries",
   "audit_events",
+  "org_migrations",
 ] as const
 
 export const MIGRATIONS_COLUMN = "migrations_table"

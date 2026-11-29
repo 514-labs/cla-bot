@@ -21,6 +21,9 @@ Run CLA Bot in your own infrastructure with production-ready configuration.
 - `GITHUB_PRIVATE_KEY`
 - `GITHUB_WEBHOOK_SECRET`
 
+Optional:
+- `BLOB_READ_WRITE_TOKEN`: a private [Vercel Blob](https://vercel.com/docs/vercel-blob) store for **Migrate from CLA Assistant** uploads. Browsers upload export files straight to the store, so large exports don't hit request size limits. Without it, migration uploads are refused in production. On a long-running server with a persistent disk you can instead set `MIGRATION_LOCAL_STORAGE=true`, and uploads go through the app to local disk under `tmp/migration-files/`.
+
 ## Deployment steps
 1. Install dependencies: `pnpm install`
 2. Configure environment variables (for example in `.env.local` or your secret manager).

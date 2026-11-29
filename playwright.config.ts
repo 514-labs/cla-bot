@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { resolve } from "node:path"
 import { defineConfig } from "@playwright/test"
 
@@ -25,6 +25,7 @@ function loadEnvFile(path: string) {
     ) {
       value = value.slice(1, -1)
     }
+    if (key === "VERCEL_URL" && value === "") continue
     process.env[key] = value
   }
 }
@@ -47,6 +48,46 @@ const SHOULD_START_WEB_SERVER = !process.env.TEST_BASE_URL && !process.env.PLAYW
 const REUSE_EXISTING_SERVER = process.env.PLAYWRIGHT_REUSE_EXISTING_SERVER === "true"
 const CHANNEL = process.env.PLAYWRIGHT_CHANNEL
 const REPORTER = process.env.PLAYWRIGHT_REPORTER ?? (process.env.CI ? "line" : "list")
+const TEST_RESULTS_DIR = resolve(ROOT_DIR, "test-results")
+const WORKFLOW_DATA_PREFIX = ".workflow-data-"
+const STALE_WORKFLOW_DIR_MS = 60 * 60 * 1000
+
+function sweepStaleWorkflowDataDirs() {
+  if (!existsSync(TEST_RESULTS_DIR)) return
+  const cutoff = Date.now() - STALE_WORKFLOW_DIR_MS
+  try {
+    for (const entry of readdirSync(TEST_RESULTS_DIR)) {
+      if (!entry.startsWith(WORKFLOW_DATA_PREFIX)) continue
+      const fullPath = resolve(TEST_RESULTS_DIR, entry)
+      try {
+        if (statSync(fullPath).mtimeMs < cutoff) {
+          rmSync(fullPath, { recursive: true, force: true })
+        }
+      } catch {
+        // Ignore entries removed concurrently by another run.
+      }
+    }
+  } catch {
+    // Ignore unreadable directory.
+  }
+}
+
+const inheritedWorkflowDataDir = process.env.PLAYWRIGHT_WORKFLOW_DATA_DIR
+const WORKFLOW_DATA_DIR =
+  inheritedWorkflowDataDir ??
+  resolve(TEST_RESULTS_DIR, `${WORKFLOW_DATA_PREFIX}${process.pid}-${Date.now()}`)
+if (SHOULD_START_WEB_SERVER && !inheritedWorkflowDataDir) {
+  process.env.PLAYWRIGHT_WORKFLOW_DATA_DIR = WORKFLOW_DATA_DIR
+  sweepStaleWorkflowDataDirs()
+  process.once("exit", () => {
+    try {
+      rmSync(WORKFLOW_DATA_DIR, { recursive: true, force: true })
+    } catch {
+      // Best-effort cleanup on exit.
+    }
+  })
+}
+const SHELL_SAFE_WORKFLOW_DATA_DIR = `'${WORKFLOW_DATA_DIR.replaceAll("'", "'\\''")}'`
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -67,7 +108,7 @@ export default defineConfig({
   },
   webServer: SHOULD_START_WEB_SERVER
     ? {
-        command: `SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} pnpm dev --hostname ${HOST} --port ${PORT}`,
+        command: `SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} ENABLE_TEST_SUPPORT=true USE_REAL_GITHUB_APP=false SEED_DATABASE=false PORT=${PORT} WORKFLOW_TARGET_WORLD=local WORKFLOW_LOCAL_DATA_DIR=${SHELL_SAFE_WORKFLOW_DATA_DIR} WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS=false pnpm dev --hostname ${HOST} --port ${PORT}`,
         url: `${BASE_URL}/api/auth/session`,
         timeout: 90_000,
         reuseExistingServer: REUSE_EXISTING_SERVER,

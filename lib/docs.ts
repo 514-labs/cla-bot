@@ -62,6 +62,13 @@ const DOC_ROUTES: DocRoute[] = [
     sourcePath: "docs/admin/manage-installation.md",
   },
   {
+    slug: ["admin", "migrate-from-cla-assistant"],
+    title: "Migrate from CLA Assistant",
+    description: "Bring your CLA Assistant agreements and signers over to CLA Bot.",
+    section: "admin",
+    sourcePath: "docs/admin/migrate-from-cla-assistant.md",
+  },
+  {
     slug: ["admin", "faq"],
     title: "Admin FAQ",
     description: "Common admin troubleshooting and operations questions.",
