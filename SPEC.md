@@ -29,7 +29,7 @@ This section is the behavior contract for UI routes.
 | `/auth/signin` | Start sign-in flow | Shows GitHub sign-in CTA | Same | Sends user to `/api/auth/github?returnTo=...`; `returnTo` is sanitized to internal paths only |
 | `/dashboard` | Mode selector page | Public page | Same + session shown in header | Navigate to `/admin` or `/contributor` |
 | `/admin` | Org admin overview | Shows "Sign in required" card | Lists organizations user can administer; shows install CTA when none are authorized | Install app (`/api/github/install`), open org manage pages |
-| `/admin/[orgSlug]` | Org CLA management | If data unavailable, shows "Organization not found" UI | Shows org details, CLA version, signers, archives, bypass list, branch-protection reminder | Edit/save CLA text with live markdown preview modes (`Edit`, `Split`, `Preview`), activate/deactivate bot, copy signing link, inspect signers/archives, manage bypass users and app/bot slugs, download current/archived CLA text, export signers as CSV/JSON, share tab links via `?tab=cla\|signers\|archives\|bypass` |
+| `/admin/[orgSlug]` | Org CLA management | If data unavailable, shows "Organization not found" UI | Shows org details, CLA version, signers, archives, bypass list, branch-protection reminder | Edit/save CLA text with live markdown preview modes (`Edit`, `Split`, `Preview`), activate/deactivate bot, copy signing link, inspect signers/archives, manage bypass users and app/bot slugs, download current/archived CLA text, export signers as CSV/JSON, page through signers (`?currentPage`, `?outdatedPage`, 50 per page), open **Migrate → From CLA Assistant**, share tab links via `?tab=cla\|signers\|archives\|bypass`. New orgs with no signers show a dismissible "Coming from CLA Assistant?" callout; an unfinished migration shows a banner linking to it |
 | `/contributor` | Contributor agreement dashboard | Shows "Sign in required" card | Lists signed CLA history grouped by org status | Re-sign prompts for outdated orgs, links to `/sign/[orgSlug]`, download previously signed CLA records |
 | `/sign/[orgSlug]` | CLA read/sign page | Shows sign-in required (or org not found) | Shows signed state, or sign/re-sign workflow | Requires scroll-to-bottom before sign button enables; handles inactive org warning |
 | `/terms` | Legal terms page | Public page | Same | Documents signing/enforcement terms and branch-protection requirement |
@@ -104,6 +104,19 @@ This section is the behavior contract for UI routes.
 - CSV is RFC 4180 with a UTF-8 BOM; cells starting with `=`, `+`, `-`, `@`, tab, carriage return or line feed are prefixed with `'` to prevent spreadsheet formula injection.
 - Responses are `attachment` downloads named `<org-slug>-signers-<YYYY-MM-DD>.<format>` with `Cache-Control: private, no-store`.
 - Each export writes an `organization.signers_exported` audit event with the actor, format, and signature count.
+- Each row also carries `source` (`signed` or `migrated`) and `migrated_at`.
+
+### 8b) Migrate from CLA Assistant
+
+- Admin page `/admin/[orgSlug]/migrate`, admin-only (`authorizeOrgAccess`), focused view without the org metrics or tabs. Five steps: Prepare (CLA Bot must be paused), Upload, Agreements, People, Go live.
+- Input: CLA Assistant "Complete History" exports, JSON (array) or `;`-separated CSV with display headers, up to 10 files. Files are uploaded to a private Vercel Blob store (local disk without `BLOB_READ_WRITE_TOKEN`) and parsed in full or rejected with file, row and column named.
+- Agreement text is fetched from GitHub for each `gist_url` + `gist_version` (first file not named `metadata`), plus each gist's latest revision. Each fetched text becomes a CLA version (archive) identified by its SHA-256; a revision that can't be fetched is shown as missing and its signatures are skipped, which the admin must acknowledge.
+- Each signature is imported on the version it was made on (`cla_signatures.source = migrated`, no session/IP/consent version, email unverified). By default the latest CLA Assistant version becomes current; the admin can keep the current CLA Bot agreement. Existing CLA Bot signers who would have to sign again are named before import. Nothing existing is deleted.
+- Skipped with a reason: bot accounts, unknown usernames, usernames whose GitHub account was created after the signature, usernames held by another CLA Bot account, people whose signatures were all revoked, missing versions, unticked versions.
+- Analyze, import and catch-up run as Workflow runs. Statuses: draft → analyzing → awaiting_review → importing (⇄ import_failed) → imported ⇄ catching_up → completed; terminal: completed, cancelled, expired (review older than 14 days), failed, undone. One active migration per org.
+- Go live: turning CLA Bot on records the open-PR recheck run; requiring the check and turning off CLA Assistant can be ticked only after that run completes. Catch-up imports new signatures from a fresh export and, if CLA Bot is on, rechecks open PRs once.
+- Undo (only while imported and paused, and the CLA unchanged since import) removes the migration's signatures and unused versions and restores the previous CLA. Staged files are deleted when the migration ends.
+- Audit events: `migration.started`, `file_added`, `analysis_started`, `analyzed`, `analyze_failed`, `selection_changed`, `import_started`, `imported`, `import_failed`, `catch_up_started`, `caught_up`, `catch_up_failed`, `checklist_updated`, `completed`, `cancelled`, `expired`, `undone`, `file_delete_failed`, and `organization.cla_changed_by_migration`. Failed authorization is not audited.
 
 ### 9) Merge queue support
 

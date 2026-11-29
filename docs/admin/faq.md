@@ -24,3 +24,6 @@ Open the org in admin, go to the **Signers** tab, and choose **Export**:
 The file has one row per signature, oldest first, including signatures for older CLA versions. Each row has the contributor's GitHub user ID and username, name, the email captured at signing (and whether GitHub had verified it), the signing time, and the CLA version. `is_latest_for_user` marks the row the Signers tab shows for each contributor, and `is_current_version` marks signatures for the current CLA.
 
 The file contains contributor emails, so store it accordingly. Each export is recorded in the audit log.
+
+## We use CLA Assistant today. Do our contributors have to sign again?
+No. Use **Migrate → From CLA Assistant** on your org. It brings over every agreement version and every signature, so people who signed your current agreement in CLA Assistant pass the CLA check in CLA Bot. See [Migrate from CLA Assistant](/docs/admin/migrate-from-cla-assistant).
