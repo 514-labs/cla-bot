@@ -12,7 +12,7 @@ export type SignerExportSourceRow = {
   emailVerifiedAtSignature: boolean
   signedAt: string
   claSha256: string
-  consentTextVersion: string
+  consentTextVersion: string | null
 }
 
 /** One exported signature. Field names are the stable JSON contract. */
@@ -27,7 +27,7 @@ export type SignerExportRecord = {
   claSha256: string
   isCurrentVersion: boolean
   isLatestForUser: boolean
-  consentTextVersion: string
+  consentTextVersion: string | null
 }
 
 const CSV_COLUMNS: { header: string; key: keyof SignerExportRecord }[] = [
@@ -105,7 +105,8 @@ export function toSignerExportCsv(records: SignerExportRecord[]): string {
 // apps (CSV injection). Names and usernames come from users, so neutralize.
 const FORMULA_PREFIX = /^[=+\-@\t\r\n]/
 
-export function formatCsvCell(value: string | boolean): string {
+export function formatCsvCell(value: string | boolean | null): string {
+  if (value === null) return ""
   let text = typeof value === "boolean" ? String(value) : value
   if (FORMULA_PREFIX.test(text)) {
     text = `'${text}`

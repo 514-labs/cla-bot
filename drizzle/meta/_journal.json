@@ -36,6 +36,13 @@
       "when": 1778610740693,
       "tag": "0004_youthful_wild_pack",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795928760179,
+      "tag": "0005_cla_assistant_migrations",
+      "breakpoints": true
     }
   ]
 }

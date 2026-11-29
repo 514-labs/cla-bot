@@ -168,7 +168,7 @@ export async function ensureDbReady(): Promise<Database> {
  */
 export async function resetDb(): Promise<void> {
   const sql = createRawSql(getDatabaseUrl())
-  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, organizations, users CASCADE`
+  await sql`TRUNCATE audit_events, webhook_deliveries, org_cla_bypass_accounts, cla_signatures, cla_archives, org_migration_people, org_migration_versions, org_migrations, organizations, users CASCADE`
   const { seedDatabase } = await import("./seed")
   await seedDatabase(db)
 }

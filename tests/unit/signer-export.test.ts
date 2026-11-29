@@ -109,6 +109,10 @@ describe("formatCsvCell", () => {
     expect(formatCsvCell(" padded ")).toBe('" padded "')
   })
 
+  it("writes an empty cell for a missing value, like a migrated row's consent version", () => {
+    expect(formatCsvCell(null)).toBe("")
+  })
+
   it("neutralizes spreadsheet formulas", () => {
     expect(formatCsvCell('=HYPERLINK("http://x")')).toBe('"\'=HYPERLINK(""http://x"")"')
     expect(formatCsvCell("+1")).toBe("'+1")

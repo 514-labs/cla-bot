@@ -1,0 +1,50 @@
+[
+  {
+    "user_name": "alice-chen",
+    "repo_owner": "acme",
+    "repo_name": "sdk",
+    "gist_name": "acme_cla.md",
+    "gist_url": "https://gist.github.com/acme/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "gist_version": "1111111111111111111111111111111111111111",
+    "signed_at": "2024-03-04T10:00:00.000Z",
+    "revoked_at": "",
+    "org_cla": true,
+    "name": "Alice Chen",
+    "email": "alice@example.com"
+  },
+  {
+    "user_name": "alice-chen",
+    "repo_owner": "acme",
+    "repo_name": "docs",
+    "gist_name": "acme_cla.md",
+    "gist_url": "https://gist.github.com/acme/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "gist_version": "2222222222222222222222222222222222222222",
+    "signed_at": "2025-05-01T09:30:00.000Z",
+    "revoked_at": "",
+    "org_cla": true,
+    "name": "Alice Chen",
+    "email": "alice@example.com"
+  },
+  {
+    "user_name": "jrivera",
+    "repo_owner": "acme",
+    "repo_name": "sdk",
+    "gist_name": "acme_cla.md",
+    "gist_url": "https://gist.github.com/acme/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "gist_version": "1111111111111111111111111111111111111111",
+    "signed_at": "2023-02-08T12:00:00.000Z",
+    "revoked_at": "2024-01-01T00:00:00.000Z",
+    "org_cla": true
+  },
+  {
+    "user_name": "renovate[bot]",
+    "repo_owner": "acme",
+    "repo_name": "sdk",
+    "gist_name": "acme_cla.md",
+    "gist_url": "https://gist.github.com/acme/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "gist_version": "2222222222222222222222222222222222222222",
+    "signed_at": "2025-06-01T00:00:00.000Z",
+    "revoked_at": "",
+    "org_cla": false
+  }
+]

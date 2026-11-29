@@ -89,6 +89,8 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` (⇄ `im
 10. `gist_url` must be `https://gist.github.com/...`; gist id `/^[0-9a-f]+$/i`; revision `/^[0-9a-f]{40}$/i`.
 11. Missing or unreachable gist revisions are recorded as `missing` versions (never silently dropped): shown prominently in Agreements, their signatures listed in People as `skipped` (`missing_version`), and `POST /confirm` requires explicit admin acknowledgment (`acknowledgedMissingVersions: true`) whenever any missing version exists.
 12. Batch writes use `crypto.randomUUID()` ids and `onConflictDoNothing`, so retries are safe.
+13. The latest revision of every gist in the files is fetched too (`GET /gists/{id}`, its `history[0]`), even if nobody signed it yet. It counts as a version and decides which version becomes current, so people who only signed older revisions are asked to sign again, as CLA Assistant would.
+14. Gist URLs come in two forms: `https://gist.github.com/<owner>/<id>` (owner optional; what admins link) and `https://api.github.com/gists/<id>` (used in CLA Assistant's own test fixtures). Both are accepted; nothing else is.
 
 ## Security
 
@@ -123,6 +125,10 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` (⇄ `im
 | Human-run | Create private Blob store; dry run with a real CLA Assistant export on a test org; prod smoke after each deploy |
 
 `@workflow/vitest` is dropped: with short workflows and no sleep, integration covers them.
+
+## Data shape confirmed against CLA Assistant's tests
+
+`src/tests/client/controller/SettingsCtrl.spec.js` builds export rows from stored signatures: `signed_at` comes from `created_at` (ISO, may have no milliseconds), `org_cla` can be the string `"true"`/`"false"`, `gist_name` is the first non-`metadata` file of the gist, custom fields are added under their key in JSON and their `title` as the CSV header, and gist history entries carry `version` and `committed_at`.
 
 ## Spike findings (2026-11-28)
 

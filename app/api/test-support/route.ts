@@ -26,6 +26,11 @@ import {
   getMockGitHubConfig,
   resetMockGitHub,
 } from "@/lib/github"
+import {
+  resetMockMigrationGitHub,
+  seedMockMigrationGitHub,
+  type SeedMockMigrationGitHubInput,
+} from "@/lib/migration/cla-assistant/mock-github"
 
 function notFound() {
   return NextResponse.json({ error: "Not found" }, { status: 404 })
@@ -58,12 +63,15 @@ export async function GET() {
   })
 }
 
-type Action = "reset" | "reset-db" | "configure-github"
+type Action = "reset" | "reset-db" | "configure-github" | "seed-migration-github"
 
 type Body = {
   action?: Action
   latencyMs?: number
   failures?: Record<string, { status?: number; message?: string; times?: number } | null>
+  gists?: SeedMockMigrationGitHubInput["gists"]
+  users?: SeedMockMigrationGitHubInput["users"]
+  missingTokenUserIds?: SeedMockMigrationGitHubInput["missingTokenUserIds"]
 }
 
 export async function POST(request: NextRequest) {
@@ -80,6 +88,7 @@ export async function POST(request: NextRequest) {
     case "reset": {
       await settleDeferredWrites()
       resetMockGitHub()
+      resetMockMigrationGitHub()
       resetDbQueryStats()
       return NextResponse.json({ ok: true, action: body.action })
     }
@@ -97,6 +106,7 @@ export async function POST(request: NextRequest) {
       await settleDeferredWrites()
       await resetDatabase()
       resetMockGitHub()
+      resetMockMigrationGitHub()
       resetDbQueryStats()
       return NextResponse.json({ ok: true, action: body.action })
     }
@@ -109,9 +119,26 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json({ ok: true, action: body.action, config: getMockGitHubConfig() })
     }
+    case "seed-migration-github": {
+      try {
+        seedMockMigrationGitHub({
+          gists: body.gists,
+          users: body.users,
+          failures: body.failures as SeedMockMigrationGitHubInput["failures"],
+          missingTokenUserIds: body.missingTokenUserIds,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return NextResponse.json({ error: message }, { status: 400 })
+      }
+      return NextResponse.json({ ok: true, action: body.action })
+    }
     default:
       return NextResponse.json(
-        { error: "Unknown action. Expected one of: reset, reset-db, configure-github" },
+        {
+          error:
+            "Unknown action. Expected one of: reset, reset-db, configure-github, seed-migration-github",
+        },
         { status: 400 }
       )
   }
