@@ -26,4 +26,4 @@ The file has one row per signature, oldest first, including signatures for older
 The file contains contributor emails, so store it accordingly. Each export is recorded in the audit log.
 
 ## We use CLA Assistant today. Do our contributors have to sign again?
-No. Use **Migrate → From CLA Assistant** on your org. It brings over every agreement version and every signature, so people who signed your current agreement in CLA Assistant pass the CLA check in CLA Bot. See [Migrate from CLA Assistant](/docs/admin/migrate-from-cla-assistant).
+Most don't. Use **Migrate → From CLA Assistant** on your org. It brings over every agreement version and every signature, so people who signed the version that becomes current pass the CLA check in CLA Bot. People who only signed older or excluded versions, or whose GitHub account can't be matched, are asked to sign the current CLA. See [Migrate from CLA Assistant](/docs/admin/migrate-from-cla-assistant).

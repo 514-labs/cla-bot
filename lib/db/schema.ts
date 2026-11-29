@@ -284,10 +284,12 @@ export const orgMigrationPeople = pgTable(
     newestSha256: text("newest_sha256"),
     /** Planned signatures: sha256, signedAt, repos, gist URL and revision, custom fields. */
     signatures: jsonb("signatures").$type<Record<string, unknown>[]>().notNull().default([]),
+    /** Signatures of this person that can't be imported (for example on a missing revision). */
+    skippedSignatures: jsonb("skipped_signatures")
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
     firstSignedAt: text("first_signed_at"),
   },
-  (table) => [
-    index("org_migration_people_migration_id_idx").on(table.migrationId),
-    index("org_migration_people_result_idx").on(table.migrationId, table.result),
-  ]
+  (table) => [index("org_migration_people_result_idx").on(table.migrationId, table.result)]
 )

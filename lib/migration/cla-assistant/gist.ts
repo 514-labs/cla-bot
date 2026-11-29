@@ -68,7 +68,13 @@ export function pickAgreementFile(files: Record<string, GistFile>): {
 export function isTrustedGistRawUrl(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl)
-    return url.protocol === "https:" && url.hostname === RAW_HOST && !url.username && !url.port
+    return (
+      url.protocol === "https:" &&
+      url.hostname === RAW_HOST &&
+      !url.username &&
+      !url.password &&
+      !url.port
+    )
   } catch {
     return false
   }

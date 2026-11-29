@@ -68,5 +68,8 @@ describe("isTrustedGistRawUrl", () => {
       false
     )
     expect(isTrustedGistRawUrl("https://evil.example/raw")).toBe(false)
+    expect(
+      isTrustedGistRawUrl("https://:pw@gist.githubusercontent.com/acme/abc/raw/1/cla.md")
+    ).toBe(false)
   })
 })

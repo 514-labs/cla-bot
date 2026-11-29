@@ -41,6 +41,7 @@ import {
   isMigrationStorageAvailable,
   isValidMigrationPathname,
 } from "@/lib/migration/file-store"
+import { readStagedFile } from "@/lib/migration/staged-files"
 import { resolvePaginationBounds } from "@/lib/pagination"
 import { runMigrationAnalyzeWorkflow } from "@/workflows/cla-assistant-migration-analyze"
 import { runMigrationCatchUpWorkflow } from "@/workflows/cla-assistant-migration-catch-up"
@@ -77,6 +78,14 @@ function selectionOf(migration: OrgMigration): Selection {
 function filesOf(migration: OrgMigration, kind?: MigrationFile["kind"]): MigrationFile[] {
   const files = (migration.files ?? []) as unknown as MigrationFile[]
   return kind ? files.filter((file) => file.kind === kind) : files
+}
+
+function workflowActor(actor: Actor) {
+  return {
+    userId: actor.id,
+    githubId: actor.githubId ?? null,
+    githubUsername: actor.githubUsername ?? null,
+  }
 }
 
 function audit(org: Org, actor: Actor | null, eventType: string, payload: Record<string, unknown>) {
@@ -181,6 +190,7 @@ export async function checkUploadAllowed(
   if (!isMigrationStorageAvailable()) {
     return fail(503, "File uploads aren't set up on this CLA Bot installation yet.")
   }
+  await tidy(org)
   const migration = await getMigrationForOrg(org.id, migrationId)
   if (!migration) return fail(404, "Migration not found.")
   const allowed = kind === "initial" ? INITIAL_UPLOAD_STATUSES : CATCH_UP_UPLOAD_STATUSES
@@ -251,6 +261,14 @@ export async function registerMigrationFile(
       "The migration changed while the file was uploading, or has 10 files. Try again."
     )
   }
+  if (updated.status === "awaiting_review" && input.kind === "initial") {
+    await transitionMigration({
+      orgId: org.id,
+      migrationId,
+      from: ["awaiting_review"],
+      to: "draft",
+    })
+  }
   await audit(org, actor, "migration.file_added", {
     migrationId,
     name,
@@ -272,6 +290,7 @@ export async function registerMigrationFile(
 }
 
 export async function startMigrationAnalysis(org: Org, actor: Actor, migrationId: string) {
+  await tidy(org)
   const current = await getMigrationForOrg(org.id, migrationId)
   if (!current) return fail(404, "Migration not found.")
   if (filesOf(current, "initial").length === 0)
@@ -327,6 +346,7 @@ export async function updateMigrationSelection(
   migrationId: string,
   input: { excludedSha256s: string[]; currentChoice: CurrentChoice }
 ) {
+  await tidy(org)
   const migration = await getMigrationForOrg(org.id, migrationId)
   if (!migration) return fail(404, "Migration not found.")
   if (migration.status !== "awaiting_review") {
@@ -347,11 +367,9 @@ export async function updateMigrationSelection(
   }
 
   try {
-    const store = getMigrationFileStore()
     const rows = []
     for (const file of filesOf(begun, "initial")) {
-      const stored = await store.read(file.pathname)
-      const parsed = parseClaAssistantExport(file.name, new TextDecoder().decode(stored.bytes))
+      const parsed = parseClaAssistantExport(file.name, await readStagedFile(file))
       if (!parsed.ok) throw new Error(parsed.error)
       rows.push(...parsed.rows)
     }
@@ -468,6 +486,7 @@ export async function confirmMigration(
   }
   const freshOrg = await getOrganizationById(org.id)
   if (!freshOrg) return fail(404, "Organization not found.")
+  if (freshOrg.isActive) return fail(409, "Pause CLA Bot before importing.")
 
   const importing = await transitionMigration({
     orgId: org.id,
@@ -491,7 +510,9 @@ export async function confirmMigration(
 async function startImport(org: Org, actor: Actor, migration: OrgMigration) {
   let run: Awaited<ReturnType<typeof start>>
   try {
-    run = await start(runMigrationImportWorkflow, [{ orgId: org.id, migrationId: migration.id }])
+    run = await start(runMigrationImportWorkflow, [
+      { orgId: org.id, migrationId: migration.id, actor: workflowActor(actor) },
+    ])
   } catch (error) {
     await transitionMigration({
       orgId: org.id,
@@ -566,6 +587,7 @@ export async function startMigrationCatchUp(
         migrationId,
         files,
         acknowledgedMissingVersions: input.acknowledgedMissingVersions,
+        actor: workflowActor(actor),
       },
     ])
   } catch (error) {
@@ -639,6 +661,10 @@ export async function finishMigration(org: Org, actor: Actor, migrationId: strin
   if (!checklist.requiredCheck || !checklist.claAssistantOff) {
     return fail(409, "Finish the switch-over checklist first.")
   }
+  const catchUp = migration.catchUpSummary as { status?: string } | null
+  if (catchUp?.status === "needs_acknowledgment") {
+    return fail(409, "Finish the catch-up first: confirm the missing agreement versions.")
+  }
   const completed = await transitionMigration({
     orgId: org.id,
     migrationId,
@@ -675,13 +701,14 @@ export async function undoMigrationForOrg(org: Org, actor: Actor, migrationId: s
  * or catching-up migration so go-live steps can wait for it.
  */
 export async function recordActivationRecheck(orgId: string, runId: string | null) {
-  if (!runId) return
   const migration = await getActiveMigrationForOrg(orgId)
   if (!migration || !["imported", "catching_up"].includes(migration.status)) return
   await patchMigration({
     orgId,
     migrationId: migration.id,
     whileStatus: ["imported", "catching_up"],
+    // A failed schedule clears the old run, so an earlier completed recheck
+    // can't unlock the go-live steps for this activation.
     patch: { activationRecheckRunId: runId },
   })
 }

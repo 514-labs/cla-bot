@@ -152,7 +152,11 @@ export async function toggleOrganizationActiveAction(input: unknown): Promise<Ac
   })
 
   if (isActive) {
-    await recordActivationRecheck(org.id, recheck.recheckRunId)
+    try {
+      await recordActivationRecheck(org.id, recheck.recheckRunId)
+    } catch (error) {
+      console.error("Failed to record the activation recheck on the migration:", error)
+    }
   }
 
   await createAuditEvent({

@@ -149,20 +149,25 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
   if (store.kind === "blob") {
     const body = (await readJson(request)) as HandleUploadBody | null
     if (!body) return badRequest("Invalid upload request.")
+    let refusal: { status: number; error: string } | null = null
+    const refuse = (status: number, error: string) => {
+      refusal = { status, error }
+      return new Error(error)
+    }
     try {
       const response = await handleUpload({
         request,
         body,
         onBeforeGenerateToken: async (pathname) => {
           const access = await authorizeOrgAccess(orgSlug)
-          if (!access.ok) throw new Error(access.message)
+          if (!access.ok) throw refuse(access.status, access.message)
           const allowed = await checkUploadAllowed(access.org, migrationId, kind)
-          if (!allowed.ok) throw new Error(allowed.error)
+          if (!allowed.ok) throw refuse(allowed.status, allowed.error)
           if (
             !isValidMigrationPathname(pathname) ||
             !pathname.startsWith(migrationPathPrefix(access.org.id, migrationId))
           ) {
-            throw new Error("Invalid file path.")
+            throw refuse(400, "Invalid file path.")
           }
           return {
             // Windows browsers report .csv as application/vnd.ms-excel when Excel is
@@ -181,9 +186,10 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
       })
       return NextResponse.json(response)
     } catch (error) {
+      const known = refusal as { status: number; error: string } | null
       return NextResponse.json(
-        { error: error instanceof Error ? error.message : "Upload was refused." },
-        { status: 400 }
+        { error: known?.error ?? (error instanceof Error ? error.message : "Upload was refused.") },
+        { status: known?.status ?? 400 }
       )
     }
   }
@@ -193,6 +199,10 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
   const allowed = await checkUploadAllowed(access.org, migrationId, kind)
   if (!allowed.ok) return respond(allowed)
   const name = safeUploadName(request.nextUrl.searchParams.get("name") ?? "export")
+  const declaredLength = Number(request.headers.get("content-length") ?? "0")
+  if (declaredLength > MAX_MIGRATION_FILE_BYTES) {
+    return NextResponse.json({ error: "The file is too large." }, { status: 413 })
+  }
   const bytes = new Uint8Array(await request.arrayBuffer())
   if (bytes.byteLength === 0) return badRequest("The file is empty.")
   if (bytes.byteLength > MAX_MIGRATION_FILE_BYTES) {
@@ -200,7 +210,11 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
   }
   const pathname = `${migrationPathPrefix(access.org.id, migrationId)}${randomUUID()}-${name}`
   await store.put(pathname, bytes)
-  return respond(
-    await registerMigrationFile(access.org, access.user, migrationId, { pathname, name, kind })
-  )
+  const registered = await registerMigrationFile(access.org, access.user, migrationId, {
+    pathname,
+    name,
+    kind,
+  })
+  if (!registered.ok) await store.delete(pathname).catch(() => undefined)
+  return respond(registered)
 }

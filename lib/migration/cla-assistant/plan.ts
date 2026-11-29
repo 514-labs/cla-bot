@@ -107,12 +107,21 @@ type PlannedSignature = {
   alreadyInClaBot: boolean
 }
 
+type SkippedSignature = {
+  gistUrl: string
+  revision: string
+  signedAt: string
+  reason: "revoked" | "missing_version" | "version_excluded"
+}
+
 type PlannedPerson = {
   usernameInFile: string
   account: ResolvedAccount | null
   result: "current" | "must_sign_again" | "skipped"
   skipReason: SkipReason | null
   signatures: PlannedSignature[]
+  /** Rows of this person that are not imported, with why (also for people who are imported). */
+  skippedSignatures: SkippedSignature[]
   newestSha256: string | null
   firstSignedAt: string
 }
@@ -324,12 +333,33 @@ function planPerson(
     (earliest, row) => (row.signedAt < earliest ? row.signedAt : earliest),
     draft.rows[0]?.signedAt ?? ""
   )
+  const skippedSignatures: SkippedSignature[] = []
+  for (const row of draft.rows) {
+    const version = versionOf(row)
+    const reason =
+      row.revokedAt !== null
+        ? "revoked"
+        : version?.status !== "fetched"
+          ? "missing_version"
+          : versionsBySha.get(version.sha256)?.excluded
+            ? "version_excluded"
+            : null
+    if (reason) {
+      skippedSignatures.push({
+        gistUrl: row.gistUrl,
+        revision: row.gistVersion,
+        signedAt: row.signedAt,
+        reason,
+      })
+    }
+  }
   const skipped = (skipReason: SkipReason): PlannedPerson => ({
     usernameInFile: draft.usernameInFile,
     account,
     result: "skipped",
     skipReason,
     signatures: [],
+    skippedSignatures,
     newestSha256: null,
     firstSignedAt,
   })
@@ -394,6 +424,7 @@ function planPerson(
     result: isCurrent ? "current" : "must_sign_again",
     skipReason: null,
     signatures,
+    skippedSignatures,
     newestSha256: newest?.sha256 ?? null,
     firstSignedAt,
   }

@@ -169,6 +169,25 @@ describe("planMigration", () => {
     ])
   })
 
+  it("lists a person's individually skipped signatures even when they are imported", () => {
+    const plan = planMigration(
+      input({
+        rows: [
+          row({}),
+          row({ gistVersion: REV_GONE, signedAt: "2023-01-01T00:00:00.000Z" }),
+          row({ gistVersion: REV_OLD, revokedAt: "2024-01-01T00:00:00.000Z" }),
+        ],
+        accounts: new Map([["alice", account("alice", "1")]]),
+      })
+    )
+    const alice = person(plan, "alice")
+    expect(alice?.result).toBe("current")
+    expect(alice?.skippedSignatures.map((skip) => [skip.revision, skip.reason])).toEqual([
+      [REV_GONE, "missing_version"],
+      [REV_OLD, "revoked"],
+    ])
+  })
+
   it("keeps a later re-sign after a revoked row", () => {
     const plan = planMigration(
       input({

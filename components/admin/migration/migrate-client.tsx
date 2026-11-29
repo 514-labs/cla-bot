@@ -66,6 +66,14 @@ type Migration = {
   expiresAt: string | null
 }
 
+type CatchUpSummary = {
+  status: "completed" | "needs_acknowledgment"
+  importedSignatures: number
+  newVersions: { sha256: string; signers: string[] }[]
+  missingVersions: { gistUrl: string; revision: string; signatureCount: number }[]
+  skippedDueToMissingVersion: string[]
+}
+
 type Version = {
   id: string
   sha256: string | null
@@ -112,7 +120,12 @@ const SKIP_REASONS: Record<string, string> = {
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "unset")
 const formatDate = (iso: string | null | undefined) =>
   iso
-    ? new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
+    ? new Date(iso).toLocaleDateString("en-US", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        timeZone: "UTC",
+      })
     : ""
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -491,30 +504,33 @@ function useFileUpload(params: {
   const uploadFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return
     params.run(async () => {
-      for (const file of Array.from(files)) {
-        if (params.uploadMode === "blob") {
-          const safeName = safeUploadName(file.name)
-          const blob = await upload(
-            `migrations/${params.org.id}/${params.migrationId}/${safeName}`,
-            file,
-            {
-              access: "private",
-              handleUploadUrl: `${params.base}/${params.migrationId}/upload?kind=${params.kind}`,
-            }
-          )
-          await api(`${params.base}/${params.migrationId}/files`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ pathname: blob.pathname, name: file.name, kind: params.kind }),
-          })
-        } else {
-          await api(
-            `${params.base}/${params.migrationId}/upload?kind=${params.kind}&name=${encodeURIComponent(file.name)}`,
-            { method: "POST", body: file }
-          )
+      try {
+        for (const file of Array.from(files)) {
+          if (params.uploadMode === "blob") {
+            const safeName = safeUploadName(file.name)
+            const blob = await upload(
+              `migrations/${params.org.id}/${params.migrationId}/${safeName}`,
+              file,
+              {
+                access: "private",
+                handleUploadUrl: `${params.base}/${params.migrationId}/upload?kind=${params.kind}`,
+              }
+            )
+            await api(`${params.base}/${params.migrationId}/files`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ pathname: blob.pathname, name: file.name, kind: params.kind }),
+            })
+          } else {
+            await api(
+              `${params.base}/${params.migrationId}/upload?kind=${params.kind}&name=${encodeURIComponent(file.name)}`,
+              { method: "POST", body: file }
+            )
+          }
         }
+      } finally {
+        await params.refresh().catch(() => undefined)
       }
-      await params.refresh()
     })
     if (inputRef.current) inputRef.current.value = ""
   }
@@ -922,10 +938,13 @@ function PeoplePanel({
   const [data, setData] = useState<{ people: Person[]; totalPages: number; total: number } | null>(
     null
   )
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [confirmed, setConfirmed] = useState(false)
   const hasMissing = versions.some((version) => version.status === "missing")
   const counts = migration.counts
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadKey re-runs the fetch on "Try again"
   useEffect(() => {
     let cancelled = false
     const query = new URLSearchParams({ page: String(page) })
@@ -934,15 +953,18 @@ function PeoplePanel({
       `${base}/${migration.id}/people?${query.toString()}`
     )
       .then((next) => {
-        if (!cancelled) setData(next)
+        if (cancelled) return
+        setLoadError(null)
+        setData(next)
       })
-      .catch(() => {
-        if (!cancelled) setData({ people: [], totalPages: 1, total: 0 })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        setLoadError(error instanceof Error ? error.message : "Couldn't load the list.")
       })
     return () => {
       cancelled = true
     }
-  }, [base, migration.id, filter, page])
+  }, [base, migration.id, filter, page, reloadKey])
 
   const chips: { label: string; value: "" | Person["result"]; count?: number }[] = [
     { label: "All", value: "", count: counts.people },
@@ -1002,7 +1024,14 @@ function PeoplePanel({
             <ResultBadge result={person.result} />
           </div>
         ))}
-        {data && data.people.length === 0 ? (
+        {loadError ? (
+          <div className="flex items-center justify-between gap-3 px-4 py-4 text-sm">
+            <span className="text-destructive">{loadError}</span>
+            <Button size="sm" variant="outline" onClick={() => setReloadKey((key) => key + 1)}>
+              Try again
+            </Button>
+          </div>
+        ) : data && data.people.length === 0 ? (
           <p className="px-4 py-6 text-center text-sm text-muted-foreground">Nobody here.</p>
         ) : null}
       </div>
@@ -1160,6 +1189,10 @@ function GoLivePanel({
   const canTick = isActive && recheckDone
   const counts = migration.counts
   const importedPeople = (counts.current ?? 0) + (counts.mustSignAgain ?? 0)
+  const catchUp = migration.catchUpSummary as CatchUpSummary | null
+  const catchUpNeedsAck = catchUp?.status === "needs_acknowledgment"
+  const runCatchUp = (acknowledgedMissingVersions: boolean) =>
+    run(async () => post("catch-up", { acknowledgedMissingVersions }).then(refresh))
 
   return (
     <div className="space-y-6" data-testid="migration-go-live">
@@ -1184,7 +1217,7 @@ function GoLivePanel({
         <p className="mb-2 text-sm font-semibold text-foreground">Go live, in this order</p>
         <ol className="divide-y">
           <ChecklistItem
-            done={Boolean(migration.catchUpSummary) && !catchingUp && !migration.catchUpError}
+            done={catchUp?.status === "completed" && !catchingUp && !migration.catchUpError}
             title="Catch up on recent signatures"
             body="Download a new export from CLA Assistant and upload it, to add anyone who signed since your first export."
           >
@@ -1201,11 +1234,7 @@ function GoLivePanel({
                 size="sm"
                 variant="outline"
                 disabled={pending || catchingUp || catchUpFiles.length === 0}
-                onClick={() =>
-                  run(async () =>
-                    post("catch-up", { acknowledgedMissingVersions: false }).then(refresh)
-                  )
-                }
+                onClick={() => runCatchUp(false)}
                 data-testid="migration-catch-up"
               >
                 {catchingUp ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -1214,6 +1243,48 @@ function GoLivePanel({
             </div>
             {migration.catchUpError ? (
               <p className="text-xs text-destructive">{migration.catchUpError}</p>
+            ) : null}
+            {catchUpNeedsAck && catchUp ? (
+              <div
+                className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"
+                data-testid="migration-catch-up-needs-ack"
+              >
+                <p>
+                  {catchUp.missingVersions.length} agreement{" "}
+                  {catchUp.missingVersions.length === 1 ? "revision" : "revisions"} in the new
+                  export
+                  {catchUp.missingVersions.length === 1 ? " is" : " are"} no longer on GitHub, so
+                  these signatures can&apos;t be imported:{" "}
+                  {catchUp.skippedDueToMissingVersion.map((login) => `@${login}`).join(", ") ||
+                    "none"}
+                  . Nothing was imported yet.
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending || catchingUp}
+                  onClick={() => runCatchUp(true)}
+                  data-testid="migration-catch-up-acknowledge"
+                >
+                  Import the rest
+                </Button>
+              </div>
+            ) : null}
+            {catchUp?.status === "completed" && !catchingUp ? (
+              <p className="text-xs text-muted-foreground" data-testid="migration-catch-up-summary">
+                Added {catchUp.importedSignatures}{" "}
+                {catchUp.importedSignatures === 1 ? "signature" : "signatures"}.
+                {catchUp.newVersions.length > 0
+                  ? ` New agreement versions were archived, not made current: ${catchUp.newVersions
+                      .map(
+                        (version) =>
+                          `${short(version.sha256)} (signed by ${version.signers
+                            .map((login) => `@${login}`)
+                            .join(", ")}, who will be asked to sign again)`
+                      )
+                      .join("; ")}.`
+                  : ""}
+              </p>
             ) : null}
           </ChecklistItem>
           <ChecklistItem
@@ -1309,7 +1380,13 @@ function GoLivePanel({
           {isActive ? "Pause CLA Bot to undo" : "Undo migration"}
         </Button>
         <Button
-          disabled={pending || !checklist.requiredCheck || !checklist.claAssistantOff || catchingUp}
+          disabled={
+            pending ||
+            !checklist.requiredCheck ||
+            !checklist.claAssistantOff ||
+            catchingUp ||
+            catchUpNeedsAck
+          }
           onClick={() => run(async () => post("finish").then(refresh))}
           data-testid="migration-finish"
         >

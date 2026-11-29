@@ -11,7 +11,7 @@ import {
   getSignerCountsByOrg,
 } from "@/lib/db/queries"
 import { ORG_MANAGE_DEFAULT_TAB, parseOrgManageTab } from "@/lib/admin/org-manage-tabs"
-import { getActiveMigrationForOrg } from "@/lib/db/migration-queries"
+import { expireStaleMigration, getActiveMigrationForOrg } from "@/lib/db/migration-queries"
 import { parsePageSearchParam, SIGNERS_DEFAULT_PAGE_SIZE } from "@/lib/pagination"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 
@@ -87,7 +87,7 @@ export default async function OrgManagePage({
       getArchivesByOrg(org.id),
       getSignerCountsByClaSha(org.id),
       getBypassAccountsByOrg(org.id),
-      getActiveMigrationForOrg(org.id),
+      expireStaleMigration(org.id).then(() => getActiveMigrationForOrg(org.id)),
     ])
   const [currentSignersPage, outdatedSignersPage] = await Promise.all([
     getCurrentSignersPage(org.id, org.claTextSha256, {

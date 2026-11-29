@@ -142,6 +142,26 @@ describe("toSignerExportCsv", () => {
     expect(lines).toHaveLength(3)
   })
 
+  it("marks migrated rows with their source and migration time", () => {
+    const csv = toSignerExportCsv(
+      buildSignerExportRecords(
+        [
+          row({
+            consentTextVersion: null,
+            emailAtSignature: "",
+            emailVerifiedAtSignature: false,
+            source: "migrated",
+            migratedAt: "2026-11-28T12:00:00.000Z",
+          }),
+        ],
+        CURRENT_SHA
+      )
+    )
+    expect(csv.slice(1).split("\r\n")[1]).toBe(
+      `1001,jane,Jane Doe,,false,2026-01-01T00:00:00.000Z,bbbbbbb,${CURRENT_SHA},true,true,,migrated,2026-11-28T12:00:00.000Z`
+    )
+  })
+
   it("writes only the header when there are no signatures", () => {
     expect(toSignerExportCsv([]).slice(1).split("\r\n")).toHaveLength(2)
   })

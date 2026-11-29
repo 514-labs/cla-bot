@@ -65,6 +65,12 @@ describe("parseClaAssistantExport: JSON", () => {
     expect(
       parseClaAssistantExport("a.json", JSON.stringify([row({ signed_at: "yesterday" })]))
     ).toEqual({ ok: false, error: 'a.json: row 1 has an unreadable "signed_at" date: yesterday' })
+    for (const date of ["2024-01-01", "2024-01-01T10:00:00", "3", "Jan 1 2024"]) {
+      expect(
+        parseClaAssistantExport("a.json", JSON.stringify([row({ signed_at: date })])).ok,
+        date
+      ).toBe(false)
+    }
     expect(parseClaAssistantExport("a.json", "[1]")).toEqual({
       ok: false,
       error: "a.json: row 1 is not an object.",
@@ -115,6 +121,26 @@ describe("parseClaAssistantExport: CSV", () => {
       ok: false,
       error: "e.csv: the file is empty.",
     })
-    expect(parseClaAssistantExport("q.csv", '"User Name;"Gist URL"\n').ok).toBe(false)
+    expect(parseClaAssistantExport("q.csv", '"User Name";"Gist URL\n')).toEqual({
+      ok: false,
+      error: "q.csv: a quoted field is never closed.",
+    })
+  })
+
+  const header = '"User Name";"Gist URL";"Gist Version";"Signed At"'
+  const rev = "1".repeat(40)
+
+  it("rejects rows with the wrong number of columns", () => {
+    const csv = `${header}\n"x";"https://gist.github.com/a/abc";"${rev}";"2024-01-01T00:00:00Z";"extra"\n`
+    expect(parseClaAssistantExport("w.csv", csv)).toEqual({
+      ok: false,
+      error: "w.csv: row 1 has 5 columns, expected 4.",
+    })
+  })
+
+  it("keeps a quote in the middle of an unquoted field as text", () => {
+    const csv = `${header};"Company"\nx;https://gist.github.com/a/abc;${rev};2024-01-01T00:00:00Z;Say "hi" Ltd\n`
+    const result = parseClaAssistantExport("m.csv", csv)
+    expect(result.ok && result.rows[0]?.customFields).toEqual({ Company: 'Say "hi" Ltd' })
   })
 })

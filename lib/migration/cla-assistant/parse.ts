@@ -143,6 +143,11 @@ function parseCsvExport(fileName: string, text: string): ClaAssistantSignatureRo
     .filter((cells) => cells.some((cell) => cell.trim().length > 0))
     .map((cells, index) => {
       const rowNumber = index + 1
+      if (cells.length !== header.length) {
+        throw new ParseError(
+          `${fileName}: row ${rowNumber} has ${cells.length} columns, expected ${header.length}.`
+        )
+      }
       const read = (field: FieldKey) => {
         const at = indexOf(field)
         return at < 0 ? "" : (cells[at] ?? "").trim()
@@ -186,8 +191,12 @@ function buildRow(
   }
 }
 
+/** ISO 8601 date-time with an explicit offset; zone-less or free-form dates are refused. */
+const ISO_WITH_OFFSET =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/
+
 function canonicalTimestamp(fileName: string, rowNumber: number, column: string, raw: string) {
-  const time = Date.parse(raw)
+  const time = ISO_WITH_OFFSET.test(raw) ? Date.parse(raw) : Number.NaN
   if (Number.isNaN(time)) {
     throw new ParseError(`${fileName}: row ${rowNumber} has an unreadable "${column}" date: ${raw}`)
   }
@@ -223,7 +232,7 @@ function parseCsv(fileName: string, text: string, delimiter: string): string[][]
       }
       continue
     }
-    if (char === '"') {
+    if (char === '"' && field.length === 0) {
       inQuotes = true
     } else if (char === delimiter) {
       record.push(field)

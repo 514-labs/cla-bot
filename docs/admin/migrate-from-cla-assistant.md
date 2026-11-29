@@ -1,6 +1,6 @@
 # Migrate from CLA Assistant
 
-Move your org from [CLA Assistant](https://github.com/cla-assistant/cla-assistant) to CLA Bot without asking anyone to sign again, and without a moment where neither bot enforces your CLA.
+Move your org from [CLA Assistant](https://github.com/cla-assistant/cla-assistant) to CLA Bot without a moment where neither bot enforces your CLA. People who signed the version that becomes current don't sign again. People who only signed older or excluded versions, or whose GitHub account can't be matched, are asked to sign the current CLA, as they would be in CLA Assistant.
 
 ## What comes over
 
