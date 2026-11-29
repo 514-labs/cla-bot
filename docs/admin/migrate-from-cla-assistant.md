@@ -28,7 +28,7 @@ Open your org in CLA Bot and choose **Migrate → From CLA Assistant**. New orgs
    2. Turn CLA Bot back on. It rechecks every open pull request.
    3. Once the recheck finishes, require `CLA Bot / Contributor License Agreement` in branch protection or rulesets, and remove `license/cla`.
    4. Turn off CLA Assistant at cla-assistant.io.
-   5. Run a final catch-up if anyone signed in CLA Assistant in between, then choose **Finish**.
+   5. Run a final catch-up if anyone signed in CLA Assistant in between, then choose **Finish**. You land back on your organization's admin page.
 
 ## Who is skipped
 

@@ -227,9 +227,9 @@ test("admin can walk a full CLA Assistant migration and see migrated tags on the
   await expect(finishButton).toBeEnabled()
 
   await finishButton.click()
-  await expect(page.getByTestId("migration-start")).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByTestId("migration-card")).toContainText("Your last migration finished.")
-  await captureStep(page, "06-go-live-after-finish")
+  // Finishing lands on the org's admin page, not back at the wizard start.
+  await expect(page).toHaveURL(/\/admin\/fiveonefour$/, { timeout: 20_000 })
+  await captureStep(page, "06-after-finish-org-admin")
 
   // Org page Signers tab shows CLA Assistant badge on migrated signer.
   await gotoStable(page, "/admin/fiveonefour?tab=signers")
