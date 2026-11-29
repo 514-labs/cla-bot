@@ -33,11 +33,14 @@ import {
 import { parseClaAssistantExport } from "@/lib/migration/cla-assistant/parse"
 import { type CurrentChoice, planMigration } from "@/lib/migration/cla-assistant/plan"
 import {
+  buildAnalysisRowsFromPlan,
   buildPlanInputFromStored,
-  plannedPeopleToRows,
-  plannedVersionsToRows,
 } from "@/lib/migration/cla-assistant/workflow-steps"
-import { getMigrationFileStore, isValidMigrationPathname } from "@/lib/migration/file-store"
+import {
+  getMigrationFileStore,
+  isMigrationStorageAvailable,
+  isValidMigrationPathname,
+} from "@/lib/migration/file-store"
 import { resolvePaginationBounds } from "@/lib/pagination"
 import { runMigrationAnalyzeWorkflow } from "@/workflows/cla-assistant-migration-analyze"
 import { runMigrationCatchUpWorkflow } from "@/workflows/cla-assistant-migration-catch-up"
@@ -114,7 +117,7 @@ export async function getMigrationOverview(org: Org) {
   await tidy(org)
   const migration =
     (await getActiveMigrationForOrg(org.id)) ?? (await getLatestMigrationForOrg(org.id))
-  const uploadMode = getMigrationFileStore().kind
+  const uploadMode = isMigrationStorageAvailable() ? getMigrationFileStore().kind : "unavailable"
   if (!migration) return ok({ migration: null, versions: [], uploadMode })
   const versions = await listMigrationVersions(migration.id)
   const recheckDone = ["imported", "catching_up"].includes(migration.status)
@@ -175,6 +178,9 @@ export async function checkUploadAllowed(
   migrationId: string,
   kind: MigrationFile["kind"]
 ): Promise<ServiceResult<OrgMigration>> {
+  if (!isMigrationStorageAvailable()) {
+    return fail(503, "File uploads aren't set up on this CLA Bot installation yet.")
+  }
   const migration = await getMigrationForOrg(org.id, migrationId)
   if (!migration) return fail(404, "Migration not found.")
   const allowed = kind === "initial" ? INITIAL_UPLOAD_STATUSES : CATCH_UP_UPLOAD_STATUSES
@@ -236,8 +242,15 @@ export async function registerMigrationFile(
     migrationId,
     whileStatus: input.kind === "initial" ? INITIAL_UPLOAD_STATUSES : CATCH_UP_UPLOAD_STATUSES,
     file,
+    maxFiles: MAX_MIGRATION_FILES,
   })
-  if (!updated) return fail(409, "The migration changed while the file was uploading. Try again.")
+  if (!updated) {
+    await store.delete(input.pathname).catch(() => undefined)
+    return fail(
+      409,
+      "The migration changed while the file was uploading, or has 10 files. Try again."
+    )
+  }
   await audit(org, actor, "migration.file_added", {
     migrationId,
     name,
@@ -266,15 +279,29 @@ export async function startMigrationAnalysis(org: Org, actor: Actor, migrationId
   const migration = await beginAnalysis(org.id, migrationId)
   if (!migration) return fail(409, `The migration is ${current.status}; it can't be analyzed now.`)
 
-  const run = await start(runMigrationAnalyzeWorkflow, [
-    {
+  let run: Awaited<ReturnType<typeof start>>
+  try {
+    run = await start(runMigrationAnalyzeWorkflow, [
+      {
+        orgId: org.id,
+        migrationId,
+        generation: migration.analysisGeneration,
+        files: filesOf(migration, "initial"),
+        selection: selectionOf(migration),
+      },
+    ])
+  } catch (error) {
+    await transitionMigration({
       orgId: org.id,
       migrationId,
-      generation: migration.analysisGeneration,
-      files: filesOf(migration, "initial"),
-      selection: selectionOf(migration),
-    },
-  ])
+      from: ["analyzing"],
+      to: "draft",
+      expectedGeneration: migration.analysisGeneration,
+      patch: { error: "Couldn't start reading the files. Try again." },
+    })
+    console.error("[migration] failed to start analyze workflow:", error)
+    return fail(503, "Couldn't start reading the files. Try again.")
+  }
   trackWorkflowRun(run)
   await patchMigration({
     orgId: org.id,
@@ -305,14 +332,15 @@ export async function updateMigrationSelection(
   if (migration.status !== "awaiting_review") {
     return fail(409, "Choices can only change while the migration is being reviewed.")
   }
-  const versions = await listMigrationVersions(migrationId)
-  const knownShas = new Set(versions.map((version) => version.sha256).filter(Boolean))
+  const storedVersions = await listMigrationVersions(migrationId)
+  const knownShas = new Set(storedVersions.map((version) => version.sha256).filter(Boolean))
   if (input.excludedSha256s.some((sha) => !knownShas.has(sha))) {
     return fail(400, "Unknown agreement version.")
   }
 
   const begun = await beginAnalysis(org.id, migrationId)
   if (!begun) return fail(409, "The migration changed. Reload and try again.")
+  const generation = begun.analysisGeneration
   const selection: Selection = {
     excludedSha256s: [...new Set(input.excludedSha256s)],
     currentChoice: input.currentChoice,
@@ -327,46 +355,45 @@ export async function updateMigrationSelection(
       if (!parsed.ok) throw new Error(parsed.error)
       rows.push(...parsed.rows)
     }
-    const people = await listAllMigrationPeople(migrationId)
-    const freshOrg = await getOrganizationById(org.id)
-    const input = buildPlanInputFromStored({
+    const [versions, people, freshOrg, existingSigners, existingUserIdsByLogin] = await Promise.all(
+      [
+        listMigrationVersions(migrationId),
+        listAllMigrationPeople(migrationId),
+        getOrganizationById(org.id),
+        getExistingSignersForOrg(org.id),
+        getUserGithubIdsByLogin(rows.map((row) => row.userName)),
+      ]
+    )
+    const planInput = buildPlanInputFromStored({
       rows,
       versions,
       people,
-      existingSigners: await getExistingSignersForOrg(org.id),
-      existingUserIdsByLogin: await getUserGithubIdsByLogin(rows.map((row) => row.userName)),
+      existingSigners,
+      existingUserIdsByLogin,
       orgSlug: org.githubOrgSlug,
       orgCurrentSha256: freshOrg?.claTextSha256 ?? null,
       selection,
     })
-    const plan = planMigration(input)
+    const plan = planMigration(planInput)
+    const analysis = buildAnalysisRowsFromPlan(plan, planInput.gistHeads)
     const saved = await saveAnalysis({
       orgId: org.id,
       migrationId,
-      generation: begun.analysisGeneration,
-      versions: plannedVersionsToRows(plan),
-      people: plannedPeopleToRows(plan),
-      counts: {
-        ...plan.counts,
-        willSignAgain: plan.willSignAgain,
-        foreignRepoOwners: plan.foreignRepoOwners,
-        newCurrentSha256: plan.newCurrentSha256,
-      },
+      generation,
+      versions: analysis.versions,
+      people: analysis.people,
+      counts: analysis.counts,
       expiresAt: begun.expiresAt ?? reviewDeadline(),
+      selection,
     })
     if (!saved) return fail(409, "The migration changed. Reload and try again.")
-    await patchMigration({
-      orgId: org.id,
-      migrationId,
-      whileStatus: ["awaiting_review"],
-      patch: { selection },
-    })
   } catch (error) {
     await transitionMigration({
       orgId: org.id,
       migrationId,
       from: ["analyzing"],
       to: "awaiting_review",
+      expectedGeneration: generation,
       patch: { error: error instanceof Error ? error.message : String(error) },
     })
     return fail(500, "Couldn't apply the change. Try again.")
@@ -387,23 +414,30 @@ export async function getMigrationPeople(
 ) {
   const migration = await getMigrationForOrg(org.id, migrationId)
   if (!migration) return fail(404, "Migration not found.")
-  const first = await listMigrationPeoplePage({
+  const requested = resolvePaginationBounds({
+    page: input.page,
+    pageSize: input.pageSize,
+    totalItems: Number.MAX_SAFE_INTEGER,
+  })
+  let page = await listMigrationPeoplePage({
     migrationId,
     result: input.result,
-    offset: 0,
-    limit: 0,
+    offset: requested.offset,
+    limit: requested.pageSize,
   })
   const bounds = resolvePaginationBounds({
     page: input.page,
     pageSize: input.pageSize,
-    totalItems: first.total,
+    totalItems: page.total,
   })
-  const page = await listMigrationPeoplePage({
-    migrationId,
-    result: input.result,
-    offset: bounds.offset,
-    limit: bounds.pageSize,
-  })
+  if (bounds.page !== requested.page) {
+    page = await listMigrationPeoplePage({
+      migrationId,
+      result: input.result,
+      offset: bounds.offset,
+      limit: bounds.pageSize,
+    })
+  }
   return ok({
     people: page.rows,
     page: bounds.page,
@@ -455,9 +489,20 @@ export async function confirmMigration(
 }
 
 async function startImport(org: Org, actor: Actor, migration: OrgMigration) {
-  const run = await start(runMigrationImportWorkflow, [
-    { orgId: org.id, migrationId: migration.id },
-  ])
+  let run: Awaited<ReturnType<typeof start>>
+  try {
+    run = await start(runMigrationImportWorkflow, [{ orgId: org.id, migrationId: migration.id }])
+  } catch (error) {
+    await transitionMigration({
+      orgId: org.id,
+      migrationId: migration.id,
+      from: ["importing"],
+      to: "import_failed",
+      patch: { error: "Couldn't start the import. Retry it." },
+    })
+    console.error("[migration] failed to start import workflow:", error)
+    return fail(503, "Couldn't start the import. Retry it.")
+  }
   trackWorkflowRun(run)
   await patchMigration({
     orgId: org.id,
@@ -513,14 +558,27 @@ export async function startMigrationCatchUp(
   })
   if (!catchingUp) return fail(409, "Catch-up is only available after the import.")
 
-  const run = await start(runMigrationCatchUpWorkflow, [
-    {
+  let run: Awaited<ReturnType<typeof start>>
+  try {
+    run = await start(runMigrationCatchUpWorkflow, [
+      {
+        orgId: org.id,
+        migrationId,
+        files,
+        acknowledgedMissingVersions: input.acknowledgedMissingVersions,
+      },
+    ])
+  } catch (error) {
+    await transitionMigration({
       orgId: org.id,
       migrationId,
-      files,
-      acknowledgedMissingVersions: input.acknowledgedMissingVersions,
-    },
-  ])
+      from: ["catching_up"],
+      to: "imported",
+      patch: { catchUpError: "Couldn't start the catch-up. Try again." },
+    })
+    console.error("[migration] failed to start catch-up workflow:", error)
+    return fail(503, "Couldn't start the catch-up. Try again.")
+  }
   trackWorkflowRun(run)
   await patchMigration({
     orgId: org.id,

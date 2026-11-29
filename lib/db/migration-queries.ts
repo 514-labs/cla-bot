@@ -181,6 +181,7 @@ export async function appendMigrationFile(params: {
   migrationId: string
   whileStatus: string[]
   file: MigrationFile
+  maxFiles: number
 }) {
   const db = await ensureDbReady()
   const rows = await db
@@ -193,7 +194,8 @@ export async function appendMigrationFile(params: {
       and(
         eq(orgMigrations.id, params.migrationId),
         eq(orgMigrations.orgId, params.orgId),
-        inArray(orgMigrations.status, params.whileStatus)
+        inArray(orgMigrations.status, params.whileStatus),
+        sql`jsonb_array_length(${orgMigrations.files}) < ${params.maxFiles}`
       )
     )
     .returning()
@@ -241,6 +243,8 @@ export async function saveAnalysis(params: {
   people: AnalysisPersonInput[]
   counts: Record<string, unknown>
   expiresAt: string
+  /** Saved in the same statement, so the stored choices always match the plan. */
+  selection?: Record<string, unknown>
 }): Promise<boolean> {
   const db = await ensureDbReady()
   const now = nowIso()
@@ -295,6 +299,7 @@ export async function saveAnalysis(params: {
     update org_migrations
     set status = 'awaiting_review',
         counts = ${JSON.stringify(params.counts)}::jsonb,
+        selection = coalesce(${params.selection ? JSON.stringify(params.selection) : null}::jsonb, selection),
         analyzed_at = ${now},
         expires_at = ${params.expiresAt},
         updated_at = ${now}
@@ -599,7 +604,7 @@ export async function undoMigration(params: { orgId: string; migrationId: string
           o.cla_text_sha256 is not distinct from m.post_import_cla_sha256
           or o.cla_text_sha256 is not distinct from m.previous_cla_sha256
         )
-      for update of m
+      for update of m, o
     ),
     deleted_signatures as (
       delete from cla_signatures

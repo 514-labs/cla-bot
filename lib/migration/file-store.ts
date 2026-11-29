@@ -259,6 +259,18 @@ export function createLocalMigrationFileStore(options?: { rootDir?: string }): M
  * Vercel Blob (private) when `BLOB_READ_WRITE_TOKEN` is set, otherwise local
  * disk under `tmp/migration-files/`.
  */
+/**
+ * Whether uploads can be stored reliably. Local disk is fine in development
+ * and tests, and on a self-hosted server with a persistent disk when
+ * `MIGRATION_LOCAL_STORAGE=true`; a production deployment without either a
+ * Blob store or that opt-in (for example on Vercel) can't keep the files.
+ */
+export function isMigrationStorageAvailable(): boolean {
+  if (process.env.BLOB_READ_WRITE_TOKEN?.trim()) return true
+  if (process.env.NODE_ENV !== "production") return true
+  return process.env.MIGRATION_LOCAL_STORAGE === "true"
+}
+
 export function getMigrationFileStore(): MigrationFileStore {
   const token = process.env.BLOB_READ_WRITE_TOKEN?.trim()
   if (token) {

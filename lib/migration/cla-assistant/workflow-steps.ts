@@ -151,7 +151,7 @@ export async function resolveAccountsForRows(
 }
 
 /** Convert planned fetched + missing versions into `org_migration_versions` rows. */
-export function plannedVersionsToRows(
+function plannedVersionsToRows(
   plan: MigrationPlan,
   gistHeads: readonly FetchedGistVersion[] = []
 ): AnalysisVersionInput[] {
@@ -202,7 +202,7 @@ export function plannedVersionsToRows(
 }
 
 /** Convert planned people into `org_migration_people` rows. */
-export function plannedPeopleToRows(plan: MigrationPlan): AnalysisPersonInput[] {
+function plannedPeopleToRows(plan: MigrationPlan): AnalysisPersonInput[] {
   return plan.people.map((person) => ({
     usernameInFile: person.usernameInFile,
     githubUserId: person.account?.githubUserId ?? null,

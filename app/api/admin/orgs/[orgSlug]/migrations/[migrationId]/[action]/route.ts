@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { type HandleUploadBody, handleUpload } from "@vercel/blob/client"
 import { type NextRequest, NextResponse } from "next/server"
 import { z } from "zod"
-import { getMigrationFileStore } from "@/lib/migration/file-store"
+import { getMigrationFileStore, isValidMigrationPathname } from "@/lib/migration/file-store"
 import {
   cancelMigration,
   checkUploadAllowed,
@@ -20,6 +20,7 @@ import {
   updateMigrationChecklist,
   updateMigrationSelection,
 } from "@/lib/migration/service"
+import { safeUploadName } from "@/lib/migration/upload-name"
 import { parseStrictPositiveInt } from "@/lib/pagination"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 
@@ -157,11 +158,22 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
           if (!access.ok) throw new Error(access.message)
           const allowed = await checkUploadAllowed(access.org, migrationId, kind)
           if (!allowed.ok) throw new Error(allowed.error)
-          if (!pathname.startsWith(migrationPathPrefix(access.org.id, migrationId))) {
+          if (
+            !isValidMigrationPathname(pathname) ||
+            !pathname.startsWith(migrationPathPrefix(access.org.id, migrationId))
+          ) {
             throw new Error("Invalid file path.")
           }
           return {
-            allowedContentTypes: ["application/json", "text/csv", "text/plain"],
+            // Windows browsers report .csv as application/vnd.ms-excel when Excel is
+            // installed; the content is parsed and validated after upload anyway.
+            allowedContentTypes: [
+              "application/json",
+              "text/csv",
+              "text/plain",
+              "application/vnd.ms-excel",
+              "application/octet-stream",
+            ],
             maximumSizeInBytes: MAX_MIGRATION_FILE_BYTES,
             addRandomSuffix: true,
           }
@@ -180,10 +192,7 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
   if (!access.ok) return NextResponse.json({ error: access.message }, { status: access.status })
   const allowed = await checkUploadAllowed(access.org, migrationId, kind)
   if (!allowed.ok) return respond(allowed)
-  const name = (request.nextUrl.searchParams.get("name") ?? "export").replace(
-    /[^A-Za-z0-9._-]/g,
-    "_"
-  )
+  const name = safeUploadName(request.nextUrl.searchParams.get("name") ?? "export")
   const bytes = new Uint8Array(await request.arrayBuffer())
   if (bytes.byteLength === 0) return badRequest("The file is empty.")
   if (bytes.byteLength > MAX_MIGRATION_FILE_BYTES) {

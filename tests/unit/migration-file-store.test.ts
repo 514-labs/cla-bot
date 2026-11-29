@@ -13,6 +13,7 @@ import {
   isValidMigrationPathname,
   MigrationFileNotFoundError,
   type MigrationFileStore,
+  isMigrationStorageAvailable,
 } from "@/lib/migration/file-store"
 
 const VALID_PATH = "migrations/org_1/mig_abc123/complete-history_2026.json"
@@ -267,5 +268,29 @@ describe("getMigrationFileStore", () => {
 
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_abc_123")
     expect(getMigrationFileStore().kind).toBe("blob")
+  })
+})
+
+describe("isMigrationStorageAvailable", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it("refuses local disk in production unless the operator opts in", () => {
+    vi.stubEnv("NODE_ENV", "production")
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "")
+    vi.stubEnv("MIGRATION_LOCAL_STORAGE", "")
+    expect(isMigrationStorageAvailable()).toBe(false)
+    vi.stubEnv("MIGRATION_LOCAL_STORAGE", "true")
+    expect(isMigrationStorageAvailable()).toBe(true)
+  })
+
+  it("allows a Blob store anywhere and local disk outside production", () => {
+    vi.stubEnv("NODE_ENV", "production")
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_test")
+    expect(isMigrationStorageAvailable()).toBe(true)
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "")
+    vi.stubEnv("NODE_ENV", "test")
+    expect(isMigrationStorageAvailable()).toBe(true)
   })
 })

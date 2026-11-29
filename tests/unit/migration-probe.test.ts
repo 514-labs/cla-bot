@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { MIGRATIONS_COLUMN, missingRelations, REQUIRED_TABLES } from "@/lib/db/migration-probe"
 
 function fullRow(overrides: Record<string, unknown> = {}) {
@@ -29,5 +31,14 @@ describe("missingRelations", () => {
 
   it("treats a missing row as everything missing", () => {
     expect(missingRelations(undefined, "m")).toEqual([...REQUIRED_TABLES, "m"])
+  })
+})
+
+describe("production schema probe query", () => {
+  it("selects every required table, so a cold start can't report one as missing", () => {
+    const source = readFileSync(resolve(__dirname, "../../lib/db/index.ts"), "utf8")
+    for (const table of REQUIRED_TABLES) {
+      expect(source, table).toContain(`to_regclass('${table}') AS ${table}`)
+    }
   })
 })

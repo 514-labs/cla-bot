@@ -978,8 +978,8 @@ export function OrgManageClient({
                               <p className="truncate text-sm font-medium text-foreground">
                                 {signature.name}
                               </p>
-                              <p className="truncate text-xs text-muted-foreground">
-                                @{signature.githubUsername}
+                              <div className="flex min-w-0 items-center text-xs text-muted-foreground">
+                                <span className="truncate">@{signature.githubUsername}</span>
                                 {signature.source === "migrated" ? (
                                   <Badge
                                     variant="outline"
@@ -989,7 +989,7 @@ export function OrgManageClient({
                                     CLA Assistant
                                   </Badge>
                                 ) : null}
-                              </p>
+                              </div>
                             </div>
                           </div>
                           <div className="whitespace-nowrap text-sm text-muted-foreground">
@@ -1061,8 +1061,8 @@ export function OrgManageClient({
                               <p className="truncate text-sm font-medium text-foreground">
                                 {signature.name}
                               </p>
-                              <p className="truncate text-xs text-muted-foreground">
-                                @{signature.githubUsername}
+                              <div className="flex min-w-0 items-center text-xs text-muted-foreground">
+                                <span className="truncate">@{signature.githubUsername}</span>
                                 {signature.source === "migrated" ? (
                                   <Badge
                                     variant="outline"
@@ -1072,7 +1072,7 @@ export function OrgManageClient({
                                     CLA Assistant
                                   </Badge>
                                 ) : null}
-                              </p>
+                              </div>
                             </div>
                           </div>
                           <div className="whitespace-nowrap text-sm text-muted-foreground">

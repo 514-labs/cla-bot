@@ -116,6 +116,7 @@ async function assertMigrationsApplied() {
           to_regclass('org_cla_bypass_accounts') AS org_cla_bypass_accounts,
           to_regclass('webhook_deliveries') AS webhook_deliveries,
           to_regclass('audit_events') AS audit_events,
+          to_regclass('org_migrations') AS org_migrations,
           (
             SELECT 1
             FROM information_schema.tables

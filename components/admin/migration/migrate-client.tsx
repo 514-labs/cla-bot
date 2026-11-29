@@ -20,6 +20,7 @@ import { Github } from "@/components/icons/github"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { safeUploadName } from "@/lib/migration/upload-name"
 
 type MigrateOrg = {
   id: string
@@ -80,7 +81,7 @@ type Version = {
 type Overview = {
   migration: Migration | null
   versions: Version[]
-  uploadMode: "blob" | "local"
+  uploadMode: "blob" | "local" | "unavailable"
   recheckDone?: boolean
 }
 
@@ -183,6 +184,10 @@ export function MigrateClient({
     migration &&
     ["completed", "cancelled", "expired", "failed", "undone"].includes(migration.status)
   const active = migration && !terminal ? migration : null
+
+  useEffect(() => {
+    if (active?.status !== "awaiting_review") setReviewStep("agreements")
+  }, [active])
 
   let step = 1
   if (active) {
@@ -477,7 +482,7 @@ function useFileUpload(params: {
   org: MigrateOrg
   base: string
   migrationId: string
-  uploadMode: "blob" | "local"
+  uploadMode: "blob" | "local" | "unavailable"
   kind: "initial" | "catch_up"
   run: RunFn
   refresh: () => Promise<Overview>
@@ -488,7 +493,7 @@ function useFileUpload(params: {
     params.run(async () => {
       for (const file of Array.from(files)) {
         if (params.uploadMode === "blob") {
-          const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, "_")
+          const safeName = safeUploadName(file.name)
           const blob = await upload(
             `migrations/${params.org.id}/${params.migrationId}/${safeName}`,
             file,
@@ -593,7 +598,7 @@ function UploadPanel({
   migration: Migration
   org: MigrateOrg
   base: string
-  uploadMode: "blob" | "local"
+  uploadMode: "blob" | "local" | "unavailable"
   pending: boolean
   run: RunFn
   refresh: () => Promise<Overview>
@@ -655,12 +660,21 @@ function UploadPanel({
         </div>
         <div className="space-y-3">
           <p className="text-sm font-semibold text-foreground">Upload the files</p>
+          {uploadMode === "unavailable" ? (
+            <p
+              className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"
+              data-testid="migration-storage-unavailable"
+            >
+              File uploads aren&apos;t set up on this CLA Bot installation yet. The operator needs
+              to connect a Vercel Blob store (<code>BLOB_READ_WRITE_TOKEN</code>).
+            </p>
+          ) : null}
           <FilePicker
             label="Drop files here, or"
             hint="signatures.json or cla-assistant.csv. You can add several."
             inputRef={inputRef}
             onFiles={uploadFiles}
-            disabled={pending}
+            disabled={pending || uploadMode === "unavailable"}
             testId="migration-file-input"
           />
           <FileList files={files} />
@@ -913,13 +927,21 @@ function PeoplePanel({
   const counts = migration.counts
 
   useEffect(() => {
+    let cancelled = false
     const query = new URLSearchParams({ page: String(page) })
     if (filter) query.set("result", filter)
     api<{ people: Person[]; totalPages: number; total: number }>(
       `${base}/${migration.id}/people?${query.toString()}`
     )
-      .then(setData)
-      .catch(() => setData({ people: [], totalPages: 1, total: 0 }))
+      .then((next) => {
+        if (!cancelled) setData(next)
+      })
+      .catch(() => {
+        if (!cancelled) setData({ people: [], totalPages: 1, total: 0 })
+      })
+    return () => {
+      cancelled = true
+    }
   }, [base, migration.id, filter, page])
 
   const chips: { label: string; value: "" | Person["result"]; count?: number }[] = [
@@ -1083,7 +1105,7 @@ function GoLivePanel({
   migration: Migration
   org: MigrateOrg
   base: string
-  uploadMode: "blob" | "local"
+  uploadMode: "blob" | "local" | "unavailable"
   isActive: boolean
   recheckDone: boolean
   pending: boolean
@@ -1162,7 +1184,7 @@ function GoLivePanel({
         <p className="mb-2 text-sm font-semibold text-foreground">Go live, in this order</p>
         <ol className="divide-y">
           <ChecklistItem
-            done={catchUpFiles.length > 0 && !catchingUp}
+            done={Boolean(migration.catchUpSummary) && !catchingUp && !migration.catchUpError}
             title="Catch up on recent signatures"
             body="Download a new export from CLA Assistant and upload it, to add anyone who signed since your first export."
           >
