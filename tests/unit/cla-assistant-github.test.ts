@@ -11,6 +11,7 @@ import { getValidUserAccessToken } from "@/lib/github/user-token"
 import {
   getGistHead,
   getGistRevision,
+  getGistVersions,
   getMigrationGitHubToken,
   getUsersByLogin,
   isValidGitHubLogin,
@@ -218,6 +219,23 @@ describe("getGistRevision (HTTP)", () => {
       gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
       revision: REV_1,
     })
+
+    // Never fall back to history[0] or updated_at when the requested revision is not in history.
+    const fetchMissingFromHistory = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        html_url: `https://gist.github.com/acme/${GIST_ID}`,
+        files: { "CLA.md": { filename: "CLA.md", content: "# Old CLA", truncated: false } },
+        history: [{ version: REV_2, committed_at: "2025-05-01T00:00:00Z" }],
+        updated_at: "2025-05-01T00:00:00Z",
+      })
+    )
+    expect(
+      await getGistRevision("tok", GIST_ID, REV_1, { fetchImpl: fetchMissingFromHistory })
+    ).toEqual({
+      status: "missing",
+      gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
+      revision: REV_1,
+    })
   })
 
   it("rethrows rate-limit and server errors", async () => {
@@ -277,6 +295,99 @@ describe("getGistHead (HTTP)", () => {
       gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
       revision: "",
     })
+  })
+})
+
+describe("getGistVersions (HTTP)", () => {
+  const REV_MISSING = "3333333333333333333333333333333333333333"
+
+  it("reuses head payload, uses history map for older revisions, and marks unknown revisions missing without extra calls", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          html_url: `https://gist.github.com/acme/${GIST_ID}`,
+          files: { "CLA.md": { filename: "CLA.md", content: "# CLA v2", truncated: false } },
+          history: [
+            { version: REV_2, committed_at: "2025-07-10T08:00:00Z" },
+            { version: REV_1, committed_at: "2024-01-15T12:30:00Z" },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        // Revision response intentionally omits history to prove committedAt comes from the full-gist map.
+        jsonResponse({
+          html_url: `https://gist.github.com/acme/${GIST_ID}`,
+          files: { "CLA.md": { filename: "CLA.md", content: "# CLA v1", truncated: false } },
+          history: [],
+        })
+      )
+
+    const result = await getGistVersions("ghu_tok", GIST_ID, [REV_2, REV_1, REV_MISSING], {
+      fetchImpl: fetchMock,
+    })
+
+    // Only 2 HTTP calls: GET /gists/{id} + GET /gists/{id}/{REV_1}.
+    // REV_2 reused the head payload; REV_MISSING was skipped because it is not in history.
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][0]).toBe(`https://api.github.com/gists/${GIST_ID}`)
+    expect(fetchMock.mock.calls[1][0]).toBe(`https://api.github.com/gists/${GIST_ID}/${REV_1}`)
+
+    expect(result.head.status).toBe("fetched")
+    expect(result.versions.get(REV_2)).toEqual(result.head)
+    expect(result.versions.get(REV_1)).toEqual({
+      status: "fetched",
+      gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
+      revision: REV_1,
+      fileName: "CLA.md",
+      text: "# CLA v1",
+      sha256: await sha256Hex("# CLA v1"),
+      committedAt: "2024-01-15T12:30:00.000Z",
+    })
+    expect(result.versions.get(REV_MISSING)).toEqual({
+      status: "missing",
+      gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
+      revision: REV_MISSING,
+    })
+  })
+
+  it("paginates /gists/{id}/commits when an older revision falls past the 30-entry inline history", async () => {
+    const inlineHistory = Array.from({ length: 30 }, (_, i) => ({
+      version: i === 0 ? REV_2 : `${(i + 10).toString(16).padStart(40, "a")}`,
+      committed_at: new Date(Date.UTC(2025, 0, 30 - i)).toISOString(),
+    }))
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          html_url: `https://gist.github.com/acme/${GIST_ID}`,
+          files: { "CLA.md": { filename: "CLA.md", content: "# CLA v30", truncated: false } },
+          history: inlineHistory,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([...inlineHistory, { version: REV_1, committed_at: "2023-02-03T04:05:06Z" }])
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          html_url: `https://gist.github.com/acme/${GIST_ID}`,
+          files: { "CLA.md": { filename: "CLA.md", content: "# CLA v1", truncated: false } },
+          history: [],
+        })
+      )
+
+    const result = await getGistVersions("ghu_tok", GIST_ID, [REV_1], { fetchImpl: fetchMock })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      `https://api.github.com/gists/${GIST_ID}/commits?per_page=100&page=1`
+    )
+    const rev1 = result.versions.get(REV_1)
+    expect(rev1?.status).toBe("fetched")
+    if (rev1?.status === "fetched") {
+      expect(rev1.committedAt).toBe("2023-02-03T04:05:06.000Z")
+      expect(rev1.text).toBe("# CLA v1")
+    }
   })
 })
 
@@ -461,6 +572,16 @@ describe("mock migration GitHub store", () => {
       expect(head.revision).toBe(REV_2)
       expect(head.text).toBe("# CLA v2")
     }
+
+    const batched = await getGistVersions("mock-tok", GIST_ID, [
+      REV_1,
+      REV_2,
+      "3333333333333333333333333333333333333333",
+    ])
+    expect(batched.head).toEqual(head)
+    expect(batched.versions.get(REV_1)?.status).toBe("fetched")
+    expect(batched.versions.get(REV_2)).toEqual(head)
+    expect(batched.versions.get("3333333333333333333333333333333333333333")?.status).toBe("missing")
 
     const users = await getUsersByLogin("mock-tok", ["alice", "unknown-dev", "dependabot[bot]"])
     expect(users.get("alice")?.githubUserId).toBe("501")

@@ -23,11 +23,16 @@ import type { FetchedGistVersion, ResolvedAccount } from "./plan"
 const GIST_ID_RE = /^[0-9a-f]+$/i
 const VALID_GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
 const GRAPHQL_BATCH_SIZE = 100
+const GIST_HISTORY_INLINE_LIMIT = 30
+const GIST_COMMITS_PAGE_SIZE = 100
+const MAX_GIST_COMMITS_PAGES = 10
 const MOCK_USER_TOKEN = "mock-migration-user-token"
 
 type MigrationGitHubOptions = {
   fetchImpl?: typeof fetch
   gistUrl?: string
+  /** Pre-fetched revision -> ISO 8601 committedAt map from a full-gist fetch. */
+  committedAtByRevision?: ReadonlyMap<string, string>
 }
 
 type GitHubGistHistoryEntry = {
@@ -39,8 +44,6 @@ type GitHubGistPayload = {
   html_url?: string
   files?: Record<string, GistFile> | null
   history?: GitHubGistHistoryEntry[] | null
-  updated_at?: string
-  created_at?: string
 }
 
 type GraphQLUserNode = {
@@ -105,6 +108,21 @@ function canonicalIsoTimestamp(raw: string | undefined): string | null {
   return new Date(ms).toISOString()
 }
 
+function buildCommittedAtByRevision(
+  history: readonly GitHubGistHistoryEntry[] | null | undefined
+): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!history) return map
+  for (const entry of history) {
+    const version = entry.version?.trim().toLowerCase()
+    const committedAt = canonicalIsoTimestamp(entry.committed_at)
+    if (version && isValidGistRevision(version) && committedAt && !map.has(version)) {
+      map.set(version, committedAt)
+    }
+  }
+  return map
+}
+
 /**
  * Resolve a valid GitHub user access token for the migration creator.
  * Outside production when `USE_REAL_GITHUB_APP !== "true"`, returns a mock
@@ -120,8 +138,8 @@ export async function getMigrationGitHubToken(userId: string): Promise<string | 
 /**
  * Fetch a specific revision of a GitHub gist and extract its agreement file.
  * Returns `{ status: "missing", ... }` when the gist/revision is invalid, 404,
- * or contains no agreement file. Throws `MigrationGitHubError` on auth,
- * rate-limit, server, or untrusted `raw_url` errors.
+ * absent from the gist's commit history, or contains no agreement file. Throws
+ * `MigrationGitHubError` on auth, rate-limit, server, or untrusted `raw_url` errors.
  */
 export async function getGistRevision(
   token: string,
@@ -135,6 +153,16 @@ export async function getGistRevision(
 
   if (!GIST_ID_RE.test(normalizedGistId) || !isValidGistRevision(normalizedRevision)) {
     return { status: "missing", gistUrl: fallbackUrl, revision: normalizedRevision }
+  }
+
+  let explicitCommittedAt: string | undefined
+  if (options?.committedAtByRevision) {
+    const mapped = options.committedAtByRevision.get(normalizedRevision)
+    const canonical = canonicalIsoTimestamp(mapped)
+    if (!canonical) {
+      return { status: "missing", gistUrl: fallbackUrl, revision: normalizedRevision }
+    }
+    explicitCommittedAt = canonical
   }
 
   if (shouldUseMock(options?.fetchImpl)) {
@@ -158,7 +186,7 @@ export async function getGistRevision(
       fileName: entry.fileName,
       text: entry.text,
       sha256: await sha256Hex(entry.text),
-      committedAt: entry.committedAt,
+      committedAt: explicitCommittedAt ?? entry.committedAt,
     }
   }
 
@@ -185,6 +213,7 @@ export async function getGistRevision(
     gistId: normalizedGistId,
     expectedRevision: normalizedRevision,
     explicitGistUrl: options?.gistUrl,
+    explicitCommittedAt,
     fetchFn,
   })
 }
@@ -196,13 +225,45 @@ export async function getGistRevision(
 export async function getGistHead(
   token: string,
   gistId: string,
-  options?: MigrationGitHubOptions
+  options?: Omit<MigrationGitHubOptions, "committedAtByRevision">
 ): Promise<FetchedGistVersion> {
+  const { head } = await getGistVersions(token, gistId, [], options)
+  return head
+}
+
+/**
+ * Fetch a gist's head plus all requested revisions using a single full-gist
+ * `GET /gists/{id}` call to build the authoritative `revision -> committedAt`
+ * map. Reuses the head payload when the head revision is requested, paginates
+ * `/gists/{id}/commits` if older revisions fall past GitHub's inline history
+ * window, and marks any revision absent from history as `missing` without
+ * guessing a commit date.
+ */
+export async function getGistVersions(
+  token: string,
+  gistId: string,
+  revisions: readonly string[],
+  options?: Omit<MigrationGitHubOptions, "committedAtByRevision">
+): Promise<{
+  head: FetchedGistVersion
+  versions: Map<string, FetchedGistVersion>
+  committedAtByRevision: Map<string, string>
+}> {
   const normalizedGistId = gistId.trim().toLowerCase()
   const fallbackUrl = options?.gistUrl?.trim() || defaultGistUrl(normalizedGistId)
+  const uniqueRevisions = [...new Set(revisions.map((rev) => rev.trim().toLowerCase()))]
+  const versions = new Map<string, FetchedGistVersion>()
+  const committedAtByRevision = new Map<string, string>()
 
   if (!GIST_ID_RE.test(normalizedGistId)) {
-    return { status: "missing", gistUrl: fallbackUrl, revision: "" }
+    for (const rev of uniqueRevisions) {
+      versions.set(rev, { status: "missing", gistUrl: fallbackUrl, revision: rev })
+    }
+    return {
+      head: { status: "missing", gistUrl: fallbackUrl, revision: "" },
+      versions,
+      committedAtByRevision,
+    }
   }
 
   if (shouldUseMock(options?.fetchImpl)) {
@@ -211,34 +272,73 @@ export async function getGistHead(
       throw new MigrationGitHubError(failure.message, failure.status)
     }
     const stored = getMockMigrationGist(normalizedGistId)
-    const headEntry = stored?.headRevision ? stored.revisions.get(stored.headRevision) : undefined
-    if (!stored || !headEntry) {
+    const resolvedUrl = options?.gistUrl?.trim() || stored?.gistUrl || fallbackUrl
+    if (!stored) {
+      for (const rev of uniqueRevisions) {
+        versions.set(rev, { status: "missing", gistUrl: resolvedUrl, revision: rev })
+      }
       return {
-        status: "missing",
-        gistUrl: options?.gistUrl?.trim() || stored?.gistUrl || fallbackUrl,
-        revision: "",
+        head: { status: "missing", gistUrl: resolvedUrl, revision: "" },
+        versions,
+        committedAtByRevision,
       }
     }
-    return {
-      status: "fetched",
-      gistUrl: options?.gistUrl?.trim() || stored.gistUrl,
-      revision: headEntry.revision,
-      fileName: headEntry.fileName,
-      text: headEntry.text,
-      sha256: await sha256Hex(headEntry.text),
-      committedAt: headEntry.committedAt,
+
+    for (const [rev, entry] of stored.revisions) {
+      committedAtByRevision.set(rev, entry.committedAt)
     }
+
+    const headEntry = stored.headRevision ? stored.revisions.get(stored.headRevision) : undefined
+    const head: FetchedGistVersion = headEntry
+      ? {
+          status: "fetched",
+          gistUrl: resolvedUrl,
+          revision: headEntry.revision,
+          fileName: headEntry.fileName,
+          text: headEntry.text,
+          sha256: await sha256Hex(headEntry.text),
+          committedAt: headEntry.committedAt,
+        }
+      : { status: "missing", gistUrl: resolvedUrl, revision: "" }
+
+    for (const rev of uniqueRevisions) {
+      if (head.status === "fetched" && head.revision === rev) {
+        versions.set(rev, head)
+        continue
+      }
+      if (!isValidGistRevision(rev) || !committedAtByRevision.has(rev)) {
+        versions.set(rev, { status: "missing", gistUrl: resolvedUrl, revision: rev })
+        continue
+      }
+      versions.set(
+        rev,
+        await getGistRevision(token, normalizedGistId, rev, {
+          gistUrl: resolvedUrl,
+          committedAtByRevision,
+        })
+      )
+    }
+
+    return { head, versions, committedAtByRevision }
   }
 
   const fetchFn = options?.fetchImpl ?? fetch
-  const url = `${getGitHubApiBaseUrl()}/gists/${encodeURIComponent(normalizedGistId)}`
+  const baseApiUrl = getGitHubApiBaseUrl()
+  const url = `${baseApiUrl}/gists/${encodeURIComponent(normalizedGistId)}`
   const response = await fetchFn(url, {
     method: "GET",
     headers: githubHeaders(token),
   })
 
   if (response.status === 404) {
-    return { status: "missing", gistUrl: fallbackUrl, revision: "" }
+    for (const rev of uniqueRevisions) {
+      versions.set(rev, { status: "missing", gistUrl: fallbackUrl, revision: rev })
+    }
+    return {
+      head: { status: "missing", gistUrl: fallbackUrl, revision: "" },
+      versions,
+      committedAtByRevision,
+    }
   }
   if (!response.ok) {
     throw new MigrationGitHubError(
@@ -248,19 +348,70 @@ export async function getGistHead(
   }
 
   const payload = (await response.json()) as GitHubGistPayload
-  const headRevisionRaw = payload.history?.[0]?.version?.trim().toLowerCase() ?? ""
-  if (!isValidGistRevision(headRevisionRaw)) {
-    const resolvedUrl = options?.gistUrl?.trim() || payload.html_url || fallbackUrl
-    return { status: "missing", gistUrl: resolvedUrl, revision: "" }
+  const resolvedUrl = options?.gistUrl?.trim() || payload.html_url || fallbackUrl
+  for (const [rev, committedAt] of buildCommittedAtByRevision(payload.history)) {
+    committedAtByRevision.set(rev, committedAt)
   }
 
-  return parseFetchedGistPayload({
-    payload,
-    gistId: normalizedGistId,
-    expectedRevision: headRevisionRaw,
-    explicitGistUrl: options?.gistUrl,
-    fetchFn,
-  })
+  const validRequested = uniqueRevisions.filter((rev) => isValidGistRevision(rev))
+  const hasUnresolvedRequested = () => validRequested.some((rev) => !committedAtByRevision.has(rev))
+  if (hasUnresolvedRequested() && (payload.history?.length ?? 0) >= GIST_HISTORY_INLINE_LIMIT) {
+    for (let page = 1; page <= MAX_GIST_COMMITS_PAGES && hasUnresolvedRequested(); page += 1) {
+      const commitsUrl = `${baseApiUrl}/gists/${encodeURIComponent(normalizedGistId)}/commits?per_page=${GIST_COMMITS_PAGE_SIZE}&page=${page}`
+      const commitsResponse = await fetchFn(commitsUrl, {
+        method: "GET",
+        headers: githubHeaders(token),
+      })
+      if (commitsResponse.status === 404) break
+      if (!commitsResponse.ok) {
+        throw new MigrationGitHubError(
+          `GitHub gist commits fetch failed (${commitsResponse.status}) for ${normalizedGistId}`,
+          commitsResponse.status
+        )
+      }
+      const entries = (await commitsResponse.json()) as GitHubGistHistoryEntry[]
+      if (!Array.isArray(entries) || entries.length === 0) break
+      for (const [rev, committedAt] of buildCommittedAtByRevision(entries)) {
+        if (!committedAtByRevision.has(rev)) {
+          committedAtByRevision.set(rev, committedAt)
+        }
+      }
+      if (entries.length < GIST_COMMITS_PAGE_SIZE) break
+    }
+  }
+
+  const headRevisionRaw = payload.history?.[0]?.version?.trim().toLowerCase() ?? ""
+  const head: FetchedGistVersion = isValidGistRevision(headRevisionRaw)
+    ? await parseFetchedGistPayload({
+        payload,
+        gistId: normalizedGistId,
+        expectedRevision: headRevisionRaw,
+        explicitGistUrl: resolvedUrl,
+        explicitCommittedAt: committedAtByRevision.get(headRevisionRaw),
+        fetchFn,
+      })
+    : { status: "missing", gistUrl: resolvedUrl, revision: "" }
+
+  for (const rev of uniqueRevisions) {
+    if (!isValidGistRevision(rev) || !committedAtByRevision.has(rev)) {
+      versions.set(rev, { status: "missing", gistUrl: resolvedUrl, revision: rev })
+      continue
+    }
+    if (head.status === "fetched" && head.revision === rev) {
+      versions.set(rev, head)
+      continue
+    }
+    versions.set(
+      rev,
+      await getGistRevision(token, normalizedGistId, rev, {
+        fetchImpl: fetchFn,
+        gistUrl: resolvedUrl,
+        committedAtByRevision,
+      })
+    )
+  }
+
+  return { head, versions, committedAtByRevision }
 }
 
 async function parseFetchedGistPayload(params: {
@@ -268,10 +419,23 @@ async function parseFetchedGistPayload(params: {
   gistId: string
   expectedRevision: string
   explicitGistUrl?: string
+  explicitCommittedAt?: string
   fetchFn: typeof fetch
 }): Promise<FetchedGistVersion> {
-  const { payload, gistId, expectedRevision, explicitGistUrl, fetchFn } = params
+  const { payload, gistId, expectedRevision, explicitGistUrl, explicitCommittedAt, fetchFn } =
+    params
   const gistUrl = explicitGistUrl?.trim() || payload.html_url || defaultGistUrl(gistId)
+
+  const matchingHistory = payload.history?.find(
+    (entry) => entry.version?.trim().toLowerCase() === expectedRevision
+  )
+  const committedAt =
+    canonicalIsoTimestamp(explicitCommittedAt) ??
+    canonicalIsoTimestamp(matchingHistory?.committed_at)
+
+  if (!committedAt) {
+    return { status: "missing", gistUrl, revision: expectedRevision }
+  }
 
   const picked = pickAgreementFile(payload.files ?? {})
   if (!picked) {
@@ -305,22 +469,6 @@ async function parseFetchedGistPayload(params: {
     text = picked.file.content
   } else {
     return { status: "missing", gistUrl, revision: expectedRevision }
-  }
-
-  const matchingHistory = payload.history?.find(
-    (entry) => entry.version?.trim().toLowerCase() === expectedRevision
-  )
-  const committedAt =
-    canonicalIsoTimestamp(matchingHistory?.committed_at) ??
-    canonicalIsoTimestamp(payload.history?.[0]?.committed_at) ??
-    canonicalIsoTimestamp(payload.updated_at) ??
-    canonicalIsoTimestamp(payload.created_at)
-
-  if (!committedAt) {
-    throw new MigrationGitHubError(
-      `GitHub gist response missing committed_at for ${gistId}@${expectedRevision}`,
-      502
-    )
   }
 
   return {

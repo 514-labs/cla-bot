@@ -114,9 +114,10 @@ export async function getMigrationOverview(org: Org) {
   await tidy(org)
   const migration =
     (await getActiveMigrationForOrg(org.id)) ?? (await getLatestMigrationForOrg(org.id))
-  if (!migration) return ok({ migration: null, versions: [] })
+  const uploadMode = getMigrationFileStore().kind
+  if (!migration) return ok({ migration: null, versions: [], uploadMode })
   const versions = await listMigrationVersions(migration.id)
-  return ok({ migration: publicMigration(migration), versions })
+  return ok({ migration: publicMigration(migration), versions, uploadMode })
 }
 
 /** The fields the admin UI needs; run ids stay server-side. */
