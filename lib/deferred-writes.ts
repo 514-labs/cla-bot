@@ -1,8 +1,9 @@
 /**
- * Tracks writes scheduled with `after()` outside production, so the dev-only
- * test-support endpoint can wait for them before resetting or reading state.
- * Without this, a deferred write from one scenario can land after the next
- * scenario's reset and skew its DB statement count.
+ * Tracks background writes scheduled with `after()` or Workflow SDK `start()`
+ * outside production, so the dev-only test-support endpoint can wait for them
+ * before resetting or reading state. Without this, an async write from one
+ * scenario can land after the next scenario's reset and skew its DB statement
+ * count.
  */
 
 const globalForDeferred = globalThis as unknown as { __pendingDeferredWrites?: Set<Promise<void>> }
@@ -15,6 +16,13 @@ function pendingWrites(): Set<Promise<void>> {
 }
 
 const noop = () => {}
+const TERMINAL_WORKFLOW_STATUSES = new Set(["completed", "failed", "cancelled"])
+const DEFAULT_WORKFLOW_POLL_INTERVAL_MS = 25
+const DEFAULT_WORKFLOW_TRACK_TIMEOUT_MS = 10_000
+
+type TrackableWorkflowRun = {
+  readonly status?: Promise<string>
+}
 
 /** Register a deferred write; call the returned function once it has settled. */
 export function trackDeferredWrite(): () => void {
@@ -29,6 +37,43 @@ export function trackDeferredWrite(): () => void {
     writes.delete(pending)
     settle()
   }
+}
+
+/**
+ * Register a workflow run started outside production so `settleDeferredWrites()`
+ * waits until it reaches a terminal state.
+ *
+ * Polls `run.status` instead of awaiting `run.returnValue` because Workflow
+ * SDK's `Run.pollReturnValue()` sleeps for a hardcoded 1 second per poll.
+ */
+export function trackWorkflowRun(
+  run: TrackableWorkflowRun | null | undefined,
+  options?: { pollIntervalMs?: number; maxWaitMs?: number }
+): void {
+  if (process.env.NODE_ENV === "production") return
+  const firstCheck = run?.status
+  if (!firstCheck || typeof firstCheck.then !== "function") return
+
+  const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_WORKFLOW_POLL_INTERVAL_MS
+  const maxWaitMs = options?.maxWaitMs ?? DEFAULT_WORKFLOW_TRACK_TIMEOUT_MS
+  const settled = trackDeferredWrite()
+
+  void (async () => {
+    const deadline = Date.now() + maxWaitMs
+    try {
+      let status = await firstCheck
+      while (!TERMINAL_WORKFLOW_STATUSES.has(status) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
+        const nextCheck = run?.status
+        if (!nextCheck || typeof nextCheck.then !== "function") break
+        status = await nextCheck
+      }
+    } catch {
+      // Run missing or world error; stop waiting rather than stalling test resets.
+    } finally {
+      settled()
+    }
+  })()
 }
 
 /** Wait until every tracked deferred write has settled, or the timeout passes. */

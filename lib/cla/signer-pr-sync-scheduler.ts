@@ -1,5 +1,6 @@
 import { start } from "workflow/api"
 import { createAuditEvent } from "@/lib/db/queries"
+import { trackWorkflowRun } from "@/lib/deferred-writes"
 import { type SignClaResult } from "@/lib/cla/signing"
 import { runSignerPrSyncWorkflow } from "@/workflows/signer-pr-sync"
 
@@ -44,6 +45,7 @@ export async function scheduleSignerPrSyncAfterSign(params: {
         prNumber: signResult.prSyncContext.prNumber,
       },
     ])
+    trackWorkflowRun(run)
 
     return {
       prSyncScheduled: true,

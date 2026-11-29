@@ -17,6 +17,7 @@ import {
 } from "@/lib/db/queries"
 import { authorizeOrgAccess } from "@/lib/server/org-access"
 import { getBaseUrlFromHeaders } from "@/lib/cla/signing"
+import { trackWorkflowRun } from "@/lib/deferred-writes"
 import { runClaRecheckWorkflow } from "@/workflows/cla-recheck"
 import { formatBypassActorLogin, normalizeBypassActorSlug } from "@/lib/bypass"
 
@@ -373,6 +374,7 @@ async function scheduleClaRecheckForOrg(params: {
         actor: params.actor,
       },
     ])
+    trackWorkflowRun(run)
     recheckRunId = run.runId
   } catch (error) {
     recheckScheduleError =
