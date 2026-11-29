@@ -7,7 +7,7 @@ and test coverage expectations.
 ## Product Requirements
 
 - If a contributor has signed a non-current CLA version, they must re-sign before being considered compliant.
-- Contributor compliance status is evaluated per org using the contributor's latest signed version for that org.
+- Contributor compliance status is evaluated per org: a signature on the current CLA version makes the contributor compliant, whatever the dates of their other signatures. Otherwise their newest signature decides (outdated or never signed).
 - Admins can define org-scoped bypass lists for both GitHub users and GitHub Apps/system bots that should always receive a passing CLA check.
 - If a contributor has open pull requests and their signature becomes outdated after a CLA update, checks may need to be re-opened/re-evaluated and set to failing until re-signing is completed.
 - After a contributor signs/re-signs the latest CLA, the app schedules an async workflow that updates their open PR CLA checks to success and removes stale CLA prompt comments.
@@ -56,7 +56,7 @@ This section is the behavior contract for UI routes.
 
 - User sees signed CLA records including org, version label/hash prefix, and signed timestamp.
 - User can view full signing history and download each signed record they own.
-- Org compliance status uses the latest signature per org; older historical rows do not keep an org in a warning state once the latest version is signed.
+- Org compliance status uses the signature on the current CLA version when one exists, otherwise the newest signature; older historical rows (even ones with later dates) do not keep an org in a warning state once the current version is signed.
 - User can open a CLA from the list and view full language on `/sign/[orgSlug]`.
 - Data detail: full SHA-256 hash is persisted in DB; UI currently shows the short 7-character version label.
 
@@ -159,7 +159,7 @@ This section is the behavior contract for UI routes.
 
 - Pull request webhook checks whether PR author is an org member or has signed current CLA.
 - PR signature resolution is keyed by immutable GitHub user ID when available (username is fallback only).
-- Contributor dashboard status uses the latest stored signature per org to determine current/outdated state in UI.
+- Contributor dashboard status uses the signature on the current CLA when one exists, otherwise the latest stored signature per org, to determine current/outdated state in UI.
 - Outcomes:
   - Org member: passing check, no CLA comment.
   - Bypass-listed user/app/bot: passing check, no CLA comment.

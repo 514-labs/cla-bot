@@ -708,7 +708,17 @@ export async function getArchiveByOrgAndSha(orgId: string, sha256: string) {
 
 // ---------- Signatures ----------
 
-export async function getSignaturesByOrg(orgId: string) {
+/**
+ * Orders a user's signatures so the one that decides their status comes first:
+ * a signature on the current CLA wins over any other, then the newest. Older
+ * versions can carry later dates (for example after a migration), so the
+ * newest row alone is not enough.
+ */
+function currentVersionFirst(currentClaSha256: string | null) {
+  return sql`(${claSignatures.claSha256} = ${currentClaSha256 ?? ""}) desc`
+}
+
+export async function getSignaturesByOrg(orgId: string, currentClaSha256: string | null) {
   const db = await ensureDbReady()
   const rows = await db
     .selectDistinctOn([claSignatures.userId], {
@@ -722,7 +732,12 @@ export async function getSignaturesByOrg(orgId: string) {
     })
     .from(claSignatures)
     .where(eq(claSignatures.orgId, orgId))
-    .orderBy(claSignatures.userId, desc(claSignatures.signedAt), desc(claSignatures.id))
+    .orderBy(
+      claSignatures.userId,
+      currentVersionFirst(currentClaSha256),
+      desc(claSignatures.signedAt),
+      desc(claSignatures.id)
+    )
 
   return rows.sort((a, b) => b.signedAt.localeCompare(a.signedAt))
 }
@@ -775,13 +790,13 @@ export async function getSignatureById(id: string) {
   return rows[0] ?? undefined
 }
 
-async function getSignature(orgId: string, userId: string) {
+async function getSignature(orgId: string, userId: string, currentClaSha256: string | null) {
   const db = await ensureDbReady()
   const rows = await db
     .select()
     .from(claSignatures)
     .where(and(eq(claSignatures.orgId, orgId), eq(claSignatures.userId, userId)))
-    .orderBy(desc(claSignatures.signedAt))
+    .orderBy(currentVersionFirst(currentClaSha256), desc(claSignatures.signedAt))
     .limit(1)
   return rows[0] ?? undefined
 }
@@ -814,7 +829,7 @@ export async function getSignatureStatus(orgSlug: string, userId: string) {
     return { signed: false, currentVersion: false, signature: null, currentSha256: null }
   }
 
-  const sig = await getSignature(org.id, userId)
+  const sig = await getSignature(org.id, userId, org.claTextSha256)
   if (!sig) {
     return {
       signed: false,
@@ -839,7 +854,7 @@ export type SignatureStatus = Awaited<ReturnType<typeof getSignatureStatus>>
  * Signature status for a PR author when the org row is already loaded.
  *
  * One query: join the author's user row to their signatures for this org and
- * take the newest. A user with no signature and an unknown user both come back
+ * take the one on the current CLA, else the newest. A user with no signature and an unknown user both come back
  * as "not signed", so the two-step user-then-signature lookup is unnecessary.
  * Prefers the immutable GitHub id; falls back to the login for legacy payloads.
  */
@@ -870,7 +885,7 @@ export async function getSignatureStatusForOrg(
         githubId ? eq(users.githubId, githubId) : eq(users.githubUsername, login)
       )
     )
-    .orderBy(desc(claSignatures.signedAt))
+    .orderBy(currentVersionFirst(org.claTextSha256), desc(claSignatures.signedAt))
     .limit(1)
 
   const sig = rows[0]?.signature

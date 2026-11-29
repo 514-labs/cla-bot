@@ -4,10 +4,17 @@ import {
   findOwnedClaBotComment,
   getExpectedBotLogin,
   isManagedClaBotComment,
+  isRemovableClaPromptComment,
   resetCommentOwnershipWarnings,
 } from "@/lib/github/comment-ownership"
 import type { GitHubUser, IssueComment } from "@/lib/github/types"
-import { CLA_BOT_COMMENT_SIGNATURE } from "@/lib/pr-comment-template"
+import {
+  CLA_BOT_COMMENT_SIGNATURE,
+  generateInactiveComment,
+  generateSignedComment,
+  generateUnconfiguredClaComment,
+  generateUnsignedComment,
+} from "@/lib/pr-comment-template"
 
 const APP_SLUG = "cla-bot-by-fiveonefour"
 
@@ -221,5 +228,44 @@ describe("findOwnedClaBotComment", () => {
 
     const empty = { findBotComment: vi.fn().mockResolvedValue(null) }
     expect(await findOwnedClaBotComment(empty, "org", "repo", 1)).toBeNull()
+  })
+})
+
+describe("isRemovableClaPromptComment", () => {
+  beforeEach(() => {
+    vi.stubEnv("GITHUB_APP_SLUG", APP_SLUG)
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  const base = {
+    prAuthor: "jane",
+    orgName: "Acme",
+    orgSlug: "acme",
+    repoName: "sdk",
+    prNumber: 7,
+    claVersionLabel: "abc1234",
+    appBaseUrl: "https://cla.example.com",
+    isResign: false,
+  }
+  const ours = (body: string) => makeComment({ body, user: OUR_BOT })
+
+  it("matches every prompt the bot posts", () => {
+    expect(isRemovableClaPromptComment(ours(generateUnsignedComment(base)))).toBe(true)
+    expect(
+      isRemovableClaPromptComment(ours(generateUnsignedComment({ ...base, isResign: true })))
+    ).toBe(true)
+    expect(isRemovableClaPromptComment(ours(generateUnconfiguredClaComment(base)))).toBe(true)
+  })
+
+  it("leaves status comments that are not prompts", () => {
+    expect(isRemovableClaPromptComment(ours(generateSignedComment(base)))).toBe(false)
+    expect(isRemovableClaPromptComment(ours(generateInactiveComment(base)))).toBe(false)
+  })
+
+  it("never matches a prompt written by someone else", () => {
+    const forged = makeComment({ body: generateUnsignedComment(base), user: ATTACKER })
+    expect(isRemovableClaPromptComment(forged)).toBe(false)
   })
 })

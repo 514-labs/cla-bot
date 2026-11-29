@@ -68,6 +68,24 @@ export function isManagedClaBotComment(comment: IssueComment, botLogin = getExpe
   return isClaBotManagedComment(comment.body) && isAuthoredByClaBot(comment, botLogin)
 }
 
+const REMOVABLE_PROMPT_MARKERS = [
+  "Contributor License Agreement Required",
+  "Re-signing Required",
+  "CLA setup in progress",
+  "has not published a Contributor License Agreement yet",
+  "CLA Bot is not configured for this repository",
+]
+
+/**
+ * True for our own "please sign" style prompts (unsigned, re-sign, CLA not
+ * configured) that should be removed once the PR no longer needs them. The
+ * last marker matches comments written by older versions of the bot.
+ */
+export function isRemovableClaPromptComment(comment: IssueComment) {
+  if (!isManagedClaBotComment(comment)) return false
+  return REMOVABLE_PROMPT_MARKERS.some((marker) => comment.body.includes(marker))
+}
+
 export function findLatestManagedClaBotComment(comments: IssueComment[]): IssueComment | null {
   const botLogin = getExpectedBotLogin()
   if (!botLogin) return null

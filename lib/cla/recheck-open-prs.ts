@@ -5,11 +5,11 @@ import {
   getSignatureStatusByUsername,
 } from "@/lib/db/queries"
 import { getGitHubClient } from "@/lib/github"
-import { findOwnedClaBotComment, isManagedClaBotComment } from "@/lib/github/comment-ownership"
-import type { IssueComment } from "@/lib/github/types"
+import { findOwnedClaBotComment, isRemovableClaPromptComment } from "@/lib/github/comment-ownership"
 import { buildClaSignUrl, generateUnsignedComment } from "@/lib/pr-comment-template"
 
 const CHECK_NAME = "CLA Bot / Contributor License Agreement"
+const INACTIVE_CHECK_TITLE = "CLA: Bot deactivated"
 
 export type ClaOpenPrRecheckSummary = {
   attempted: number
@@ -20,8 +20,8 @@ export type ClaOpenPrRecheckSummary = {
   commentsCreated: number
   commentsUpdated: number
   commentsDeleted: number
-  skippedOrgMembers: number
-  skippedCompliant: number
+  passedOrgMemberChecks: number
+  passedCompliantChecks: number
   skippedBypass: number
   recheckErrors: number
   skippedInactive: boolean
@@ -42,8 +42,8 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
     commentsCreated: 0,
     commentsUpdated: 0,
     commentsDeleted: 0,
-    skippedOrgMembers: 0,
-    skippedCompliant: 0,
+    passedOrgMemberChecks: 0,
+    passedCompliantChecks: 0,
     skippedBypass: 0,
     recheckErrors: 0,
     skippedInactive: false,
@@ -80,6 +80,44 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
   const versionLabel = org.claTextSha256 ? org.claTextSha256.slice(0, 7) : "unknown"
 
   for (const pr of openPrs) {
+    const passAndClearPrompt = async (title: string, checkSummary: string) => {
+      const latestClaCheck = (
+        await github.listCheckRunsForRef(params.orgSlug, pr.repoName, pr.headSha)
+      )
+        .filter((check) => check.name === CHECK_NAME)
+        .sort((a, b) => b.id - a.id)[0]
+      if (
+        latestClaCheck?.conclusion === "success" &&
+        latestClaCheck.output?.title !== INACTIVE_CHECK_TITLE
+      ) {
+        return
+      }
+      await github.createCheckRun({
+        owner: params.orgSlug,
+        repo: pr.repoName,
+        name: CHECK_NAME,
+        head_sha: pr.headSha,
+        status: "completed",
+        conclusion: "success",
+        output: { title, summary: checkSummary },
+      })
+      const existingComment = await findOwnedClaBotComment(
+        github,
+        params.orgSlug,
+        pr.repoName,
+        pr.number
+      )
+      if (existingComment && isRemovableClaPromptComment(existingComment)) {
+        await github.deleteComment({
+          owner: params.orgSlug,
+          repo: pr.repoName,
+          comment_id: existingComment.id,
+        })
+        summary.commentsDeleted += 1
+      }
+      summary.rechecked += 1
+    }
+
     try {
       if (!org.isActive) {
         await github.createCheckRun({
@@ -90,7 +128,7 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
           status: "completed",
           conclusion: "success",
           output: {
-            title: "CLA: Bot deactivated",
+            title: INACTIVE_CHECK_TITLE,
             summary: `CLA enforcement is currently deactivated for @${params.orgSlug}. This pull request is not blocked by CLA requirements.`,
           },
         })
@@ -161,7 +199,11 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
 
       const accountOwner = isPersonalAccountOwner(org, pr.authorLogin, pr.authorId)
       if (accountOwner) {
-        summary.skippedOrgMembers += 1
+        await passAndClearPrompt(
+          "CLA: Repository owner",
+          `@${pr.authorLogin} is the owner of @${params.orgSlug}. No CLA signature required.`
+        )
+        summary.passedOrgMemberChecks += 1
         continue
       }
 
@@ -170,7 +212,11 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
           ? "not_member"
           : await github.checkOrgMembership(params.orgSlug, pr.authorLogin)
       if (membership === "active") {
-        summary.skippedOrgMembers += 1
+        await passAndClearPrompt(
+          "CLA: Org member",
+          `@${pr.authorLogin} is a member of @${params.orgSlug}. No CLA signature required.`
+        )
+        summary.passedOrgMemberChecks += 1
         continue
       }
 
@@ -180,7 +226,11 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
           : await getSignatureStatusByUsername(params.orgSlug, pr.authorLogin)
       const isSignedCurrent = sigStatus.signed && sigStatus.currentVersion
       if (isSignedCurrent) {
-        summary.skippedCompliant += 1
+        await passAndClearPrompt(
+          "CLA: Signed",
+          `@${pr.authorLogin} has signed the current CLA (version \`${versionLabel}\`).`
+        )
+        summary.passedCompliantChecks += 1
         continue
       }
 
@@ -269,13 +319,4 @@ function isPersonalAccountOwner(
   if (typeof githubUserId !== "number") return false
   if (!org.githubAccountId) return false
   return String(githubUserId) === String(org.githubAccountId)
-}
-
-function isRemovableClaPromptComment(comment: IssueComment) {
-  if (!isManagedClaBotComment(comment)) return false
-  return (
-    comment.body.includes("Contributor License Agreement Required") ||
-    comment.body.includes("Re-signing Required") ||
-    comment.body.includes("CLA Bot is not configured for this repository")
-  )
 }

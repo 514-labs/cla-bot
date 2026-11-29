@@ -10,13 +10,8 @@
 import { after, type NextRequest, NextResponse } from "next/server"
 import { getGitHubClient, upsertMockPullRequest } from "@/lib/github"
 import type { GitHubClient } from "@/lib/github/client"
-import type {
-  CheckRun,
-  CheckRunConclusion,
-  IssueComment,
-  OrgMembershipStatus,
-} from "@/lib/github/types"
-import { findOwnedClaBotComment, isManagedClaBotComment } from "@/lib/github/comment-ownership"
+import type { CheckRun, CheckRunConclusion, OrgMembershipStatus } from "@/lib/github/types"
+import { findOwnedClaBotComment, isRemovableClaPromptComment } from "@/lib/github/comment-ownership"
 import {
   getOrganizationBySlug,
   getOrganizationByGithubAccountId,
@@ -39,7 +34,7 @@ import {
 } from "@/lib/github/org-identity"
 import {
   buildClaSignUrl,
-  CLA_BOT_COMMENT_SIGNATURE,
+  generateUnconfiguredClaComment,
   generateUnsignedComment,
 } from "@/lib/pr-comment-template"
 import { withTransientRetry } from "@/lib/github/transient-retry"
@@ -1492,36 +1487,5 @@ function isDependabotLikePullRequest(payload: PullRequestPayload) {
     senderType === "Bot" ||
     authorLogin.endsWith("[bot]") ||
     senderLogin.endsWith("[bot]")
-  )
-}
-
-function generateUnconfiguredClaComment(params: {
-  prAuthor: string
-  orgName: string
-  orgSlug: string
-  appBaseUrl: string
-}) {
-  const { prAuthor, orgName, orgSlug, appBaseUrl } = params
-  const adminUrl = `${appBaseUrl}/admin/${encodeURIComponent(orgSlug)}`
-
-  return `${CLA_BOT_COMMENT_SIGNATURE}
-
-### CLA setup in progress
-
-Hey @${prAuthor}, thanks for contributing to **${orgName}**.
-
-This repository has not published a Contributor License Agreement yet, so we cannot validate signatures for external contributors at this time.
-
-A maintainer must publish the CLA first: ${adminUrl}
-
-<sub>Once the CLA is configured, this check will enforce contributor signing automatically.</sub>`
-}
-
-function isRemovableClaPromptComment(comment: IssueComment) {
-  if (!isManagedClaBotComment(comment)) return false
-  return (
-    comment.body.includes("Contributor License Agreement Required") ||
-    comment.body.includes("Re-signing Required") ||
-    comment.body.includes("CLA Bot is not configured for this repository")
   )
 }
