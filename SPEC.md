@@ -6,7 +6,7 @@ and test coverage expectations.
 
 ## Product Requirements
 
-- If a contributor has signed a non-current CLA version, they must re-sign before being considered compliant.
+- If a contributor has only signed non-current CLA versions, they must re-sign before being considered compliant.
 - Contributor compliance status is evaluated per org: a signature on the current CLA version makes the contributor compliant, whatever the dates of their other signatures. Otherwise their newest signature decides (outdated or never signed).
 - Admins can define org-scoped bypass lists for both GitHub users and GitHub Apps/system bots that should always receive a passing CLA check.
 - If a contributor has open pull requests and their signature becomes outdated after a CLA update, checks may need to be re-opened/re-evaluated and set to failing until re-signing is completed.

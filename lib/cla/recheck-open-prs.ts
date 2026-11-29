@@ -4,12 +4,12 @@ import {
   getSignatureStatusByGithubId,
   getSignatureStatusByUsername,
 } from "@/lib/db/queries"
+import { CLA_CHECK_NAME, CLA_INACTIVE_CHECK_TITLE } from "@/lib/cla/check-run"
 import { getGitHubClient } from "@/lib/github"
 import { findOwnedClaBotComment, isRemovableClaPromptComment } from "@/lib/github/comment-ownership"
 import { buildClaSignUrl, generateUnsignedComment } from "@/lib/pr-comment-template"
 
-const CHECK_NAME = "CLA Bot / Contributor License Agreement"
-const INACTIVE_CHECK_TITLE = "CLA: Bot deactivated"
+const CHECK_NAME = CLA_CHECK_NAME
 
 export type ClaOpenPrRecheckSummary = {
   attempted: number
@@ -86,21 +86,20 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
       )
         .filter((check) => check.name === CHECK_NAME)
         .sort((a, b) => b.id - a.id)[0]
-      if (
+      const alreadyPassing =
         latestClaCheck?.conclusion === "success" &&
-        latestClaCheck.output?.title !== INACTIVE_CHECK_TITLE
-      ) {
-        return
+        latestClaCheck.output?.title !== CLA_INACTIVE_CHECK_TITLE
+      if (!alreadyPassing) {
+        await github.createCheckRun({
+          owner: params.orgSlug,
+          repo: pr.repoName,
+          name: CHECK_NAME,
+          head_sha: pr.headSha,
+          status: "completed",
+          conclusion: "success",
+          output: { title, summary: checkSummary },
+        })
       }
-      await github.createCheckRun({
-        owner: params.orgSlug,
-        repo: pr.repoName,
-        name: CHECK_NAME,
-        head_sha: pr.headSha,
-        status: "completed",
-        conclusion: "success",
-        output: { title, summary: checkSummary },
-      })
       const existingComment = await findOwnedClaBotComment(
         github,
         params.orgSlug,
@@ -128,7 +127,7 @@ export async function recheckOpenPullRequestsAfterClaUpdate(params: {
           status: "completed",
           conclusion: "success",
           output: {
-            title: INACTIVE_CHECK_TITLE,
+            title: CLA_INACTIVE_CHECK_TITLE,
             summary: `CLA enforcement is currently deactivated for @${params.orgSlug}. This pull request is not blocked by CLA requirements.`,
           },
         })

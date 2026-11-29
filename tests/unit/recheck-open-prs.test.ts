@@ -351,6 +351,14 @@ describe("recheckOpenPullRequestsAfterClaUpdate", () => {
     mockClient.findBotComment.mockResolvedValue(
       comment(77, `${CLA_BOT_COMMENT_SIGNATURE}\n### Contributor License Agreement Required`)
     )
+    mockClient.listCheckRunsForRef.mockResolvedValue([
+      {
+        id: 4,
+        name: "CLA Bot / Contributor License Agreement",
+        conclusion: "failure",
+        output: { title: "CLA: Signature required" },
+      },
+    ])
     vi.mocked(isBypassAccountForOrg).mockResolvedValue(
       null as unknown as Awaited<ReturnType<typeof isBypassAccountForOrg>>
     )
@@ -369,6 +377,12 @@ describe("recheckOpenPullRequestsAfterClaUpdate", () => {
     })
 
     expect(result.passedCompliantChecks).toBe(1)
+    expect(mockClient.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conclusion: "success",
+        output: expect.objectContaining({ title: "CLA: Signed" }),
+      })
+    )
     expect(mockClient.deleteComment).toHaveBeenCalledWith(
       expect.objectContaining({ comment_id: 77 })
     )
@@ -409,6 +423,47 @@ describe("recheckOpenPullRequestsAfterClaUpdate", () => {
 
     expect(result.passedCompliantChecks).toBe(1)
     expect(mockClient.createCheckRun).not.toHaveBeenCalled()
+  })
+
+  it("still removes a stale prompt when the check already passes", async () => {
+    vi.mocked(getOrganizationBySlug).mockResolvedValue(
+      mockOrg as unknown as Awaited<ReturnType<typeof getOrganizationBySlug>>
+    )
+    const mockClient = createMockGitHubClient()
+    mockClient.listOpenPullRequestsForOrganization.mockResolvedValue([
+      { repoName: "sdk", number: 1, headSha: "sha1", authorLogin: "contributor1", authorId: 1002 },
+    ])
+    mockClient.listCheckRunsForRef.mockResolvedValue([
+      {
+        id: 5,
+        name: "CLA Bot / Contributor License Agreement",
+        conclusion: "success",
+        output: { title: "CLA: Signed" },
+      },
+    ])
+    mockClient.findBotComment.mockResolvedValue(
+      comment(91, `${CLA_BOT_COMMENT_SIGNATURE}\n### Contributor License Agreement Required`)
+    )
+    vi.mocked(isBypassAccountForOrg).mockResolvedValue(
+      null as unknown as Awaited<ReturnType<typeof isBypassAccountForOrg>>
+    )
+    vi.mocked(getSignatureStatusByGithubId).mockResolvedValue({
+      signed: true,
+      currentVersion: true,
+    } as unknown as Awaited<ReturnType<typeof getSignatureStatusByGithubId>>)
+    vi.mocked(getGitHubClient).mockReturnValue(
+      mockClient as unknown as ReturnType<typeof getGitHubClient>
+    )
+
+    await recheckOpenPullRequestsAfterClaUpdate({
+      orgSlug: "fiveonefour",
+      appBaseUrl: "https://cla.example.com",
+    })
+
+    expect(mockClient.createCheckRun).not.toHaveBeenCalled()
+    expect(mockClient.deleteComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 91 })
+    )
   })
 
   it("replaces a passing 'Bot deactivated' check after reactivation", async () => {

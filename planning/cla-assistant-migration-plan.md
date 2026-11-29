@@ -8,8 +8,8 @@ Reviewed by agy (Gemini 4 Neon High): round 1 had 13 findings, all accepted; rou
 
 An org admin moves their org from CLA Assistant to CLA Bot without anyone re-signing and without a gap in enforcement:
 
-1. Every CLA Assistant agreement version comes over as a CLA Bot version (archive), with its exact text fetched from GitHub.
-2. Every signature comes over attached to the version that person actually signed.
+1. Every CLA Assistant agreement version we can fetch from GitHub comes over as a CLA Bot version (archive), with its exact text.
+2. Every signature on a fetched version comes over attached to the version that person actually signed; any missing/unreachable gist revision and its excluded signatures are shown before import (no silent drops).
 3. CLA Bot is paused during the migration and turned back on at the end, while CLA Assistant keeps enforcing.
 4. Nothing already in CLA Bot is deleted. Anyone who will be asked to sign again is named before the import.
 
@@ -44,9 +44,9 @@ Go live, in order. Each step unlocks when the previous one is done:
 | Page | `/admin/[orgSlug]/migrate`, focused: org identity + back link only | Metrics and tabs describe state the migration is changing. |
 | Pause | Required. Uses existing `setOrganizationActive(false)` | Inactive mode passes checks and removes comments (SPEC "Org deactivated"). |
 | File staging | Private Vercel Blob, client upload | Exports can exceed the 4.5 MB function body limit. |
-| Orchestration | Two short workflows: `analyze` and `import`. No hook, no long sleep. | 1. Runs are pinned to the deployment that started them; a 14-day run would miss fixes. 2. Re-analysis after a new upload is a new run. 3. Matches `workflows/cla-recheck.ts` pattern. |
-| Expiry | `expires_at = analyzed_at + 14 days`, enforced lazily on read/confirm | No sleeping run needed. |
-| Undo | One DB transaction + best-effort Blob delete. Only while `imported`, CLA unchanged since import, org paused. Deletes the migration's signatures, deletes migrated archives no other signature references, sets `migration_id = NULL` on archives it keeps | Atomic; can't clobber later edits or shared versions. |
+| Orchestration | Short workflows: `analyze`, `import`, and `catch-up` (one short analyze+import run for catch-up files). No hook, no long sleep. | 1. Runs are pinned to the deployment that started them; a 14-day run would miss fixes. 2. Re-analysis after a new upload is a new run. 3. Matches `workflows/cla-recheck.ts` pattern. |
+| Expiry | `expires_at = analyzed_at + 14 days`, enforced lazily on read/confirm and before insert in `POST /create` | Frees the one-active-migration index without needing a sleeping run. |
+| Undo | One DB transaction + durable Blob delete (`files_deleted_at` tracked and retried on failure). Only while `imported`, CLA unchanged since import, org paused. Deletes the migration's signatures, deletes migrated archives no other signature references, sets `migration_id = NULL` on archives it keeps | Atomic; can't clobber later edits, shared versions, or leak staged exports. |
 | Agreement text | `GET /gists/{id}/{revision}`, first file not named `metadata`; if `truncated`, fetch validated `raw_url` | Matches what CLA Assistant showed. Upload can't change recorded text. |
 | Version identity | `sha256Hex(text)` (`lib/db/sha256.ts`); versions with equal sha merge | Same text = same CLA Bot version. |
 | Current CLA after | Default latest CLA Assistant version; option keep current; no CLA saved → no choice | Otherwise every migrated person re-signs. |
@@ -63,7 +63,7 @@ Go live, in order. Each step unlocks when the previous one is done:
 
 New tables (all queries scoped by `(id, org_id)`):
 
-- `migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')`.
+- `migrations`: `id`, `org_id`, `source`, `status`, `created_by_user_id`, `analyze_run_id`, `import_run_id`, `catch_up_run_id`, `activation_recheck_run_id`, `analysis_generation`, `files` jsonb (`pathname`, `name`, `size`, `sha256`, `kind`: `initial` | `catch_up`, computed server-side), `selection` jsonb (version ids, `currentChoice`), `counts` jsonb, `previous_cla_text`, `previous_cla_sha256`, `post_import_cla_sha256`, `checklist` jsonb, `error`, `created_at`, `updated_at`, `analyzed_at`, `imported_at`, `completed_at`, `expires_at`, `files_deleted_at`. Partial unique index on `org_id` where `status NOT IN ('completed','cancelled','expired','failed','undone')`.
 - `migration_versions`: `id`, `migration_id`, `sha256`, `cla_text`, `sources` jsonb (gist url, revision, file name per gist sharing that text), `status` (`fetched` | `missing`), `signature_count`, `first_signed_at`, `last_signed_at`.
 - `migration_people`: `id`, `migration_id`, `username_in_file`, `github_user_id`, `github_login`, `github_created_at`, `name`, `avatar_url`, `result` (`current` | `must_sign_again` | `skipped`), `skip_reason`, `newest_version_id`, `signatures` jsonb, `first_signed_at`.
 
@@ -73,7 +73,7 @@ Changed tables:
 - `cla_archives`: `migration_id` (FK, indexed), `source_gist_url`, `source_gist_revision`; `created_at` = version's first signature date.
 - Schema probe and resets: add new tables to `REQUIRED_TABLES`/`assertMigrationsApplied` (`lib/db/migration-probe.ts`, `lib/db/index.ts`) and truncate lists (`lib/db/index.ts:171`, `tests/utils/db-reset.ts:109`).
 
-Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imported` ⇄ `catching_up` → `completed`. While `catching_up`, undo, finish and another catch-up return 409. Terminal: `completed`, `cancelled`, `expired`, `failed`, `undone`. Every transition is compare-and-set on the expected prior status. Upload token and file registration are allowed only in `draft` or `awaiting_review` (409 while `analyzing`). `POST /analyze` increments `analysis_generation` and passes it, with a snapshot of the file list, to the run; every analyze write checks `analysis_generation = $gen`, so a stale run can't overwrite a newer one (ABA). Persisting replaces the migration's versions and people in one transaction.
+Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imported` ⇄ `catching_up` → `completed`. Terminal: `completed`, `cancelled`, `expired`, `failed`, `undone`. Every transition is compare-and-set on the expected prior status. `POST /create` first expires any stale `awaiting_review` row past `expires_at` (freeing the partial unique index) and retries pending file deletes before inserting. Upload token and file registration are allowed in `draft` or `awaiting_review` for initial exports, and in `imported` for catch-up exports (409 while `analyzing`, `importing`, or `catching_up`). `POST /analyze` increments `analysis_generation` and passes it, with a snapshot of the initial file list, to the run; every analyze write checks `analysis_generation = $gen`, so a stale run can't overwrite a newer one (ABA). Persisting replaces the migration's versions and people in one transaction. Catch-up transitions `imported → catching_up → imported` via one short catch-up workflow (reads the newly uploaded catch-up files, resolves new users, imports signatures on already-imported versions, and triggers one org recheck if active); while `catching_up`, undo, finish, uploads and another catch-up return 409.
 
 ## Import rules
 
@@ -87,7 +87,8 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imp
 8. Person already signed that sha in CLA Bot → CLA Bot row kept, migrated row not written.
 9. `repo_owner` values that don't match the org slug → warning listing them (not blocking; orgs get renamed).
 10. `gist_url` must be `https://gist.github.com/...`; gist id `/^[0-9a-f]+$/i`; revision `/^[0-9a-f]{40}$/i`.
-11. Batch writes use `crypto.randomUUID()` ids and `onConflictDoNothing`, so retries are safe.
+11. Missing or unreachable gist revisions are recorded as `missing` versions (never silently dropped): shown prominently in Agreements, their signatures listed in People as `skipped` (`missing_version`), and `POST /confirm` requires explicit admin acknowledgment (`acknowledgedMissingVersions: true`) whenever any missing version exists.
+12. Batch writes use `crypto.randomUUID()` ids and `onConflictDoNothing`, so retries are safe.
 
 ## Security
 
@@ -95,7 +96,7 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imp
 2. File registration re-checks the prefix, rejects `..`, schemes and extra slashes, and computes size + sha256 from the stored object.
 3. Blob origins used by `@vercel/blob/client` added to `connect-src` in `next.config.mjs` (exact list from spike), with a test.
 4. Local file-store fallback (dev/tests) resolves paths under one root and rejects traversal.
-5. Staged files deleted on `completed`, `cancelled`, `expired`, `failed`, `undone`.
+5. Staged files are deleted on `completed`, `cancelled`, `expired`, `failed`, `undone` and stamped with `files_deleted_at`. If deletion fails, `files_deleted_at` stays null, a `migration.file_delete_failed` audit event is written, and pending deletes are retried on the next migration read or `POST /create` for that org.
 6. Authz failures (401/403/404) are not audited, same as signer export.
 
 ## Code layout (extend, don't duplicate)
@@ -106,7 +107,7 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imp
 | Storage | `lib/migration/file-store.ts` (Blob + local) |
 | GitHub | `GitHubClient.getGistRevision`, `getUsersByLogin` in `lib/github/client.ts`, `octokit-client.ts`, `mock-github-client.ts` |
 | DB | `lib/db/schema.ts`, `lib/db/queries.ts` |
-| Workflows | `workflows/cla-assistant-migration-analyze.ts`, `workflows/cla-assistant-migration-import.ts`; started inline from routes (no extra scheduler module) |
+| Workflows | `workflows/cla-assistant-migration-analyze.ts`, `workflows/cla-assistant-migration-import.ts`, `workflows/cla-assistant-migration-catch-up.ts`; started inline from routes (no extra scheduler module) |
 | API | `app/api/admin/orgs/[orgSlug]/migrations/...`: create, current (incl. versions), upload token, register file, analyze, people (paged), confirm, cancel, catch-up, checklist, undo |
 | UI | `app/admin/[orgSlug]/migrate/page.tsx`, `components/admin/migration/*`, header menu + callout + banner + tags in `org-manage-client.tsx` |
 | Export | `lib/admin/signer-export.ts`: `source`, `migrated_at` columns |
@@ -116,12 +117,12 @@ Statuses: `draft` → `analyzing` → `awaiting_review` → `importing` → `imp
 | Layer | What |
 | --- | --- |
 | Unit | Parser (JSON, `;` CSV, BOM, quotes, display headers, custom fields, missing columns, bad dates); gist URL/revision validation and file pick incl. truncated; planner matrix (all import rules above); warning list; status preference fix; comment matcher; CSP includes Blob origins; export columns |
-| Integration | Full API flow: create → upload (local store) → analyze → review → confirm → import. Then: PR check passes for migrated current user and for a user with an older newer-dated row; fails for must-sign-again; revoked skipped; recycled username skipped; users-row login collision skipped; unticked versions; identical-sha gists merge; keep-current choice; no-CLA org; catch-up imports only new and triggers one org recheck when active; undo restores CLA and is refused after a CLA edit, while active, after completed and during catch-up; undo keeps a shared archive and clears its migration_id; lazy 14-day expiry; go-live items 4-5 refused before the recheck run completes; double confirm (CAS); cancel during analyze; re-upload during review; upload refused while analyzing; stale analyze run (older generation) can't overwrite; partial-batch retry; cross-org migration id and Blob pathname rejected; path traversal rejected; 401/403/404 with no audit; audit events on success/undo/catch-up; migrated user signs in and sees and downloads their migrated CLA |
+| Integration | Full API flow: create → upload (local store) → analyze → review → confirm → import. Then: PR check passes for migrated current user and for a user with an older newer-dated row; fails for must-sign-again; missing gist revision surfaced, signatures skipped (`missing_version`), confirm rejected without acknowledgment; revoked skipped; recycled username skipped; users-row login collision skipped; unticked versions; identical-sha gists merge; keep-current choice; no-CLA org; catch-up uploads in `imported`, runs `imported → catching_up → imported`, imports only new and triggers one org recheck when active; undo restores CLA and is refused after a CLA edit, while active, after completed and during catch-up; undo keeps a shared archive and clears its migration_id; lazy 14-day expiry (incl. `POST /create` expiring a stale row to free the unique index); pending Blob delete retries on next read/create and audits `migration.file_delete_failed` on error; go-live items 4-5 refused before the recheck run completes; double confirm (CAS); cancel during analyze; re-upload during review; upload refused while analyzing/importing/catching_up; stale analyze run (older generation) can't overwrite; partial-batch retry; cross-org migration id and Blob pathname rejected; path traversal rejected; 401/403/404 with no audit; audit events on success/undo/catch-up; migrated user signs in and sees and downloads their migrated CLA |
 | Integration (existing flows) | Open PRs across Pause → Import → Activate converge: compliant PRs get a passing CLA Bot check and lose stale prompts |
 | E2E | Header menu desktop + 360px one row; callout on org with no CLA and no signers, dismiss persists; full migration walk with fixtures; warning names people; go-live steps unlock in order; Signers/Archives tags; Signers tab pagination |
 | Human-run | Create private Blob store; dry run with a real CLA Assistant export on a test org; prod smoke after each deploy |
 
-`@workflow/vitest` is dropped: with two short workflows and no sleep, integration covers them.
+`@workflow/vitest` is dropped: with short workflows and no sleep, integration covers them.
 
 ## Spike findings (2026-11-28)
 

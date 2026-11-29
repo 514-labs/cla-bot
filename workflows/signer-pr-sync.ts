@@ -1,9 +1,10 @@
 import { createAuditEvent, getOrganizationBySlug } from "@/lib/db/queries"
 import { getGitHubClient } from "@/lib/github"
+import { CLA_CHECK_NAME } from "@/lib/cla/check-run"
 import { findOwnedClaBotComment, isRemovableClaPromptComment } from "@/lib/github/comment-ownership"
 import { getAppBaseUrl } from "@/lib/cla/signing"
 
-const CHECK_NAME = "CLA Bot / Contributor License Agreement"
+const CHECK_NAME = CLA_CHECK_NAME
 
 type OrganizationRow = Awaited<ReturnType<typeof getOrganizationBySlug>>
 type AuditEventInput = Parameters<typeof createAuditEvent>[0]

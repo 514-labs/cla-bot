@@ -22,7 +22,7 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 ## PR 2: data model and pure logic
 
-- [ ] Drizzle migration: `migrations` (incl. `analysis_generation`, run ids incl. `activation_recheck_run_id`, `catching_up` status, `post_import_cla_sha256`, `expires_at`), `migration_versions`, `migration_people`; partial unique index (terminal: completed, cancelled, expired, failed, undone). `cla_signatures`: `source`, `migration_id` (indexed), `migrated_at`, `source_metadata`; `session_jti` and `consent_text_version` nullable. `cla_archives`: `migration_id` (indexed), `source_gist_url`, `source_gist_revision`.
+- [ ] Drizzle migration: `migrations` (incl. `analysis_generation`, run ids incl. `catch_up_run_id` and `activation_recheck_run_id`, `catching_up` status, `post_import_cla_sha256`, `expires_at`, `files_deleted_at`), `migration_versions`, `migration_people`; partial unique index (terminal: completed, cancelled, expired, failed, undone). `cla_signatures`: `source`, `migration_id` (indexed), `migrated_at`, `source_metadata`; `session_jti` and `consent_text_version` nullable. `cla_archives`: `migration_id` (indexed), `source_gist_url`, `source_gist_revision`.
 - [ ] Add new tables to `REQUIRED_TABLES` / `assertMigrationsApplied` and both truncate lists.
 - [ ] Nullable `session_jti` / `consent_text_version` readers: `tests/utils/db-reset.ts:306-313` stops forcing NOT NULL; `formatCsvCell` accepts `string | boolean | null` and writes ""; contributor download and SPEC handle null. Unit test for null cells.
 - [ ] `lib/migration/cla-assistant/parse.ts`: JSON + `;` CSV, BOM, quotes, display headers, custom fields, `revoked_at: ""`, canonical `signed_at`; errors name file, row and column.
@@ -35,13 +35,14 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 ## PR 3: workflows, API, security
 
-- [ ] `workflows/cla-assistant-migration-analyze.ts`: snapshot files, read, fetch versions, resolve users in chunks of 100, plan, persist in one transaction guarded by `analysis_generation`; → `awaiting_review`, `expires_at`.
-- [ ] `workflows/cla-assistant-migration-import.ts`: CAS `awaiting_review → importing`; archives, users, signatures in batches with random ids and `onConflictDoNothing`; set current CLA; record `post_import_cla_sha256`; audit; → `imported`. Catch-up mode (CAS `imported → catching_up → imported`) imports only new signatures on imported versions; when active, starts one `runClaRecheckWorkflow`.
-- [ ] Routes (all `authorizeOrgAccess`, all queries `(id, org_id)`): create, current (with versions), upload token (auth in `onBeforeGenerateToken`, status gate), register file (status gate, prefix check), analyze (generation++), people (paged, filter), confirm (lazy expiry, CAS), cancel, catch-up, checklist, undo (transaction; only `imported`, CLA sha unchanged, org paused; deletes unreferenced migrated archives, clears `migration_id` on kept ones).
+- [ ] `workflows/cla-assistant-migration-analyze.ts`: snapshot initial files, read, fetch versions, resolve users in chunks of 100, plan, persist in one transaction guarded by `analysis_generation`; → `awaiting_review`, `expires_at`.
+- [ ] `workflows/cla-assistant-migration-import.ts`: CAS `awaiting_review → importing`; archives, users, signatures in batches with random ids and `onConflictDoNothing`; set current CLA; record `post_import_cla_sha256`; audit; → `imported`.
+- [ ] `workflows/cla-assistant-migration-catch-up.ts`: single short analyze+import workflow (CAS `imported → catching_up → imported`); reads catch-up files uploaded while `imported`, resolves new users, imports only new signatures on already-imported versions; when active, starts one `runClaRecheckWorkflow`.
+- [ ] Routes (all `authorizeOrgAccess`, all queries `(id, org_id)`): create (expires stale `awaiting_review` rows past `expires_at` + retries pending file deletes before insert), current (with versions, retries pending file deletes), upload token (auth in `onBeforeGenerateToken`, status gate: `draft` | `awaiting_review` for initial, `imported` for catch-up; 409 while `analyzing` | `importing` | `catching_up`), register file (same status gate, prefix check), analyze (generation++), people (paged, filter), confirm (lazy expiry, CAS, requires `acknowledgedMissingVersions` when any version is `missing`), cancel, catch-up (409 unless `imported`), checklist, undo (transaction; only `imported`, CLA sha unchanged, org paused; deletes unreferenced migrated archives, clears `migration_id` on kept ones).
 - [ ] Go-live unlock rules enforced server-side: activation (migrate page or `toggleOrganizationActiveAction` while a migration is `imported`) stores `activation_recheck_run_id`; checklist items 4–5 return 409 until that run is complete.
-- [ ] Staged files deleted on completed, cancelled, expired, failed, undone.
+- [ ] Staged files deleted on completed, cancelled, expired, failed, undone; record `files_deleted_at`, audit `migration.file_delete_failed` on failure, and retry pending deletes on next migration read or `create`.
 - [ ] CSP `connect-src` gains Blob origins; unit test on the header.
-- [ ] Audit events: started, analyzed, imported, caught_up, undone, failed, expired, CLA changed by migration. None on 401/403/404.
+- [ ] Audit events: started, analyzed, imported, caught_up, undone, failed, expired, file_delete_failed, CLA changed by migration. None on 401/403/404.
 - [ ] Integration tests: every row of the plan's integration list.
 
 ## PR 4: migrate page
@@ -49,8 +50,8 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 - [ ] `app/admin/[orgSlug]/migrate/page.tsx`: focused shell (back link, identity, Paused badge).
 - [ ] Prepare: enforcement status, Pause (existing action), Continue gated on paused.
 - [ ] Upload: instructions, multi-file client upload, file summaries, analysis progress polling, uploads disabled while analyzing.
-- [ ] Agreements: version table with text toggle, untick, missing revisions, repo_owner warning, current-CLA choice with counts, named warning box; no choice when org has no CLA.
-- [ ] People: tiles, filters, paged list, confirmation, Import.
+- [ ] Agreements: version table with text toggle, untick, missing revisions shown prominently (no silent drop), repo_owner warning, current-CLA choice with counts, named warning box; no choice when org has no CLA.
+- [ ] People: tiles, filters, paged list (missing-version signatures listed as `skipped` with `missing_version` reason), confirmation checkbox (explicitly acknowledges missing versions when present), Import.
 - [ ] Go live: ordered checklist with optional pre-activation catch-up, Turn on CLA Bot, wait for recheck, require check, turn off CLA Assistant, final catch-up; Undo (asks to pause first when active); Finish.
 - [ ] Phone: "Step N of 5", stacked layouts, no horizontal scroll at 360px.
 - [ ] E2E: full walk with fixtures; warning names people; go-live unlocks in order.

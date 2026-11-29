@@ -37,12 +37,13 @@ import {
   generateUnconfiguredClaComment,
   generateUnsignedComment,
 } from "@/lib/pr-comment-template"
+import { CLA_CHECK_NAME, CLA_INACTIVE_CHECK_TITLE } from "@/lib/cla/check-run"
 import { withTransientRetry } from "@/lib/github/transient-retry"
 import { verifyWebhookSignatureFromEnv } from "@/lib/github/webhook-signature"
 import { trackDeferredWrite } from "@/lib/deferred-writes"
 import { sanitizeForLog, sanitizeForLogOrNull } from "@/lib/security/log"
 
-const CHECK_NAME = "CLA Bot / Contributor License Agreement"
+const CHECK_NAME = CLA_CHECK_NAME
 
 type InstallationPayload = {
   action: string
@@ -838,7 +839,7 @@ async function runPrCheck(
 
   if (!org.isActive) {
     const check = await checkRun.finalize("success", {
-      title: "CLA: Bot deactivated",
+      title: CLA_INACTIVE_CHECK_TITLE,
       summary: `CLA enforcement is currently deactivated for @${orgSlug}. This pull request is not blocked by CLA requirements.`,
     })
 
