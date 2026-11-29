@@ -1,5 +1,8 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process"
-import { resolve } from "node:path"
+import { mkdtempSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import type { Readable } from "node:stream"
 import { requireTestDatabaseUrl } from "./test-database-url"
 
@@ -43,6 +46,16 @@ export async function startIntegrationServer(): Promise<IntegrationServer> {
   // local snapshot. Pin the knobs the suites depend on: the test database, the
   // in-memory mock GitHub client, and no startup seeding (tests seed themselves).
   const nextBin = resolve(process.cwd(), "node_modules", ".bin", "next")
+  // Give each integration server run an isolated Workflow Local World data dir
+  // and disable active-run recovery so stale runs never replay across suites.
+  // WORKFLOW_TARGET_WORLD must also be set explicitly because @workflow/next's
+  // `withWorkflow()` overwrites WORKFLOW_LOCAL_DATA_DIR to `.next/workflow-data`
+  // whenever WORKFLOW_TARGET_WORLD is unset.
+  const workflowDataDir = mkdtempSync(join(tmpdir(), "cla-bot-workflow-"))
+  const cleanupWorkflowDataDir = async () => {
+    await rm(workflowDataDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+
   const child = spawn(nextBin, ["dev", "--port", String(port)], {
     env: {
       ...process.env,
@@ -54,6 +67,9 @@ export async function startIntegrationServer(): Promise<IntegrationServer> {
       SEED_DATABASE: "false",
       ENABLE_TEST_SUPPORT: "true",
       MOCK_GITHUB_LATENCY_MS: process.env.MOCK_GITHUB_LATENCY_MS ?? "0",
+      WORKFLOW_TARGET_WORLD: "local",
+      WORKFLOW_LOCAL_DATA_DIR: workflowDataDir,
+      WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS: "false",
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
@@ -69,17 +85,26 @@ export async function startIntegrationServer(): Promise<IntegrationServer> {
   child.stdout.on("data", pushOutput)
   child.stderr.on("data", pushOutput)
 
-  await waitForServerReady({
-    baseUrl,
-    child,
-    startupTimeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
-    getOutput: () => outputBuffer.join(""),
-  })
+  try {
+    await waitForServerReady({
+      baseUrl,
+      child,
+      startupTimeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
+      getOutput: () => outputBuffer.join(""),
+    })
+  } catch (error) {
+    await cleanupWorkflowDataDir()
+    throw error
+  }
 
   return {
     baseUrl,
     stop: async () => {
-      await stopChildProcess(child)
+      try {
+        await stopChildProcess(child)
+      } finally {
+        await cleanupWorkflowDataDir()
+      }
     },
   }
 }
