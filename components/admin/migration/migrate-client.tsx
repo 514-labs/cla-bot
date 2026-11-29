@@ -354,6 +354,7 @@ export function MigrateClient({
               post={post}
               onActivate={() => setActive(true)}
               onPause={() => setActive(false)}
+              onFinished={() => router.push(`/admin/${encodeURIComponent(org.slug)}`)}
             />
           )}
         </CardContent>
@@ -1151,6 +1152,7 @@ function GoLivePanel({
   post,
   onActivate,
   onPause,
+  onFinished,
 }: {
   migration: Migration
   org: MigrateOrg
@@ -1164,6 +1166,7 @@ function GoLivePanel({
   post: (action: string, body?: unknown) => Promise<unknown>
   onActivate: () => void
   onPause: () => void
+  onFinished: () => void
 }) {
   const { inputRef, uploadFiles } = useFileUpload({
     org,
@@ -1408,7 +1411,12 @@ function GoLivePanel({
             catchingUp ||
             catchUpNeedsAck
           }
-          onClick={() => run(async () => post("finish").then(refresh))}
+          onClick={() =>
+            run(async () => {
+              await post("finish")
+              onFinished()
+            })
+          }
           data-testid="migration-finish"
         >
           Finish

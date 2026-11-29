@@ -78,6 +78,6 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 ## Human-run
 
-- [ ] Create a private Blob store and connect it to the Vercel project (Production + Preview).
+- [x] Create a private Blob store and connect it to the Vercel project (Production + Preview).
 - [ ] Dry run on a test org with a real CLA Assistant export.
 - [ ] Prod smoke after each deploy.
