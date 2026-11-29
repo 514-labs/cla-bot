@@ -342,7 +342,7 @@ function toPersonRecord(person: AnalysisPersonInput & { id: string }) {
   }
 }
 
-function rowCount(result: unknown): number {
+export function rowCount(result: unknown): number {
   if (Array.isArray(result)) return result.length
   const rows = (result as { rows?: unknown[] } | null)?.rows
   if (Array.isArray(rows)) return rows.length

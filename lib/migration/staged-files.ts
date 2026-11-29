@@ -3,7 +3,9 @@ import { getMigrationFileStore } from "@/lib/migration/file-store"
 
 class StagedFileChangedError extends Error {
   constructor(name: string) {
-    super(`${name} changed after it was uploaded. Upload it again.`)
+    super(
+      `${name} changed after it was uploaded, so it can't be used. Cancel this migration and start a new one.`
+    )
     this.name = "StagedFileChangedError"
   }
 }

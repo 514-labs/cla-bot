@@ -7,6 +7,7 @@ import {
   cancelMigration,
   checkUploadAllowed,
   confirmMigration,
+  discardUploadedFile,
   finishMigration,
   getMigrationPeople,
   MAX_MIGRATION_FILE_BYTES,
@@ -210,11 +211,17 @@ async function handleUploadRequest(request: NextRequest, orgSlug: string, migrat
   }
   const pathname = `${migrationPathPrefix(access.org.id, migrationId)}${randomUUID()}-${name}`
   await store.put(pathname, bytes)
-  const registered = await registerMigrationFile(access.org, access.user, migrationId, {
-    pathname,
-    name,
-    kind,
-  })
-  if (!registered.ok) await store.delete(pathname).catch(() => undefined)
+  let registered: Awaited<ReturnType<typeof registerMigrationFile>>
+  try {
+    registered = await registerMigrationFile(access.org, access.user, migrationId, {
+      pathname,
+      name,
+      kind,
+    })
+  } catch (error) {
+    await discardUploadedFile(access.org, access.user, migrationId, pathname)
+    throw error
+  }
+  if (!registered.ok) await discardUploadedFile(access.org, access.user, migrationId, pathname)
   return respond(registered)
 }

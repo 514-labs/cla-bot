@@ -103,6 +103,7 @@ type Person = {
   skipReason: string | null
   newestSha256: string | null
   firstSignedAt: string | null
+  skippedSignatures?: { revision: string; signedAt: string; reason: string }[]
 }
 
 const STEPS = ["Prepare", "Upload", "Agreements", "People", "Go live"] as const
@@ -115,6 +116,12 @@ const SKIP_REASONS: Record<string, string> = {
   revoked: "Revoked in CLA Assistant",
   missing_version: "Agreement version no longer on GitHub",
   version_excluded: "Signed only versions you unticked",
+}
+
+const SKIPPED_SIGNATURE_REASONS: Record<string, string> = {
+  revoked: "revoked in CLA Assistant",
+  missing_version: "agreement version no longer on GitHub",
+  version_excluded: "version you unticked",
 }
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "unset")
@@ -1020,6 +1027,20 @@ function PeoplePanel({
                   : ""}
                 {person.newestSha256 ? ` · signed ${short(person.newestSha256)}` : ""}
               </p>
+              {person.skippedSignatures && person.skippedSignatures.length > 0 ? (
+                <ul
+                  className="mt-1 space-y-0.5 text-xs text-amber-500"
+                  data-testid="migration-person-skipped"
+                >
+                  {person.skippedSignatures.map((skip) => (
+                    <li key={`${skip.revision}-${skip.signedAt}`}>
+                      Not imported: <code>{short(skip.revision)}</code> signed{" "}
+                      {formatDate(skip.signedAt)} ·{" "}
+                      {SKIPPED_SIGNATURE_REASONS[skip.reason] ?? skip.reason}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
             <ResultBadge result={person.result} />
           </div>

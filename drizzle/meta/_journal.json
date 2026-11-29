@@ -40,8 +40,15 @@
     {
       "idx": 5,
       "version": "7",
-      "when": 1795934530784,
+      "when": 1795928760179,
       "tag": "0005_cla_assistant_migrations",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795937431254,
+      "tag": "0006_migration_skipped_signatures",
       "breakpoints": true
     }
   ]

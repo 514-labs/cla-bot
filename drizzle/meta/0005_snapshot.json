@@ -1,5 +1,5 @@
 {
-  "id": "89880b67-843d-4433-8b4f-5e1463a8b28f",
+  "id": "b2ff7831-7348-45cf-a5d9-b788c75919a5",
   "prevId": "04640de7-bd72-4222-973f-e71530e71a34",
   "version": "7",
   "dialect": "postgresql",
@@ -671,13 +671,6 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
-        "skipped_signatures": {
-          "name": "skipped_signatures",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
         "first_signed_at": {
           "name": "first_signed_at",
           "type": "text",
@@ -686,6 +679,21 @@
         }
       },
       "indexes": {
+        "org_migration_people_migration_id_idx": {
+          "name": "org_migration_people_migration_id_idx",
+          "columns": [
+            {
+              "expression": "migration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "org_migration_people_result_idx": {
           "name": "org_migration_people_result_idx",
           "columns": [

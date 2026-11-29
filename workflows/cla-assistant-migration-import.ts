@@ -11,6 +11,7 @@ import {
   type MigratedArchiveInput,
   type MigratedUserInput,
   patchMigration,
+  rowCount,
   transitionMigration,
 } from "@/lib/db/migration-queries"
 import { createAuditEvent, getOrganizationById } from "@/lib/db/queries"
@@ -29,14 +30,6 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
     chunks.push(items.slice(offset, offset + size))
   }
   return chunks
-}
-
-function rowCount(result: unknown): number {
-  if (Array.isArray(result)) return result.length
-  const rows = (result as { rows?: unknown[] } | null)?.rows
-  if (Array.isArray(rows)) return rows.length
-  const counted = (result as { rowCount?: number } | null)?.rowCount
-  return typeof counted === "number" ? counted : 0
 }
 
 export type MigrationImportWorkflowInput = {

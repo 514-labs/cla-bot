@@ -1,6 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { existsSync, readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { defineConfig } from "@playwright/test"
 
 const ROOT_DIR = process.cwd()
@@ -49,9 +48,7 @@ const SHOULD_START_WEB_SERVER = !process.env.TEST_BASE_URL && !process.env.PLAYW
 const REUSE_EXISTING_SERVER = process.env.PLAYWRIGHT_REUSE_EXISTING_SERVER === "true"
 const CHANNEL = process.env.PLAYWRIGHT_CHANNEL
 const REPORTER = process.env.PLAYWRIGHT_REPORTER ?? (process.env.CI ? "line" : "list")
-const WORKFLOW_DATA_DIR = SHOULD_START_WEB_SERVER
-  ? mkdtempSync(join(tmpdir(), "cla-bot-e2e-workflow-"))
-  : ""
+const WORKFLOW_DATA_DIR = resolve(ROOT_DIR, "test-results", ".workflow-data")
 const SHELL_SAFE_WORKFLOW_DATA_DIR = `'${WORKFLOW_DATA_DIR.replaceAll("'", "'\\''")}'`
 
 export default defineConfig({
@@ -73,7 +70,7 @@ export default defineConfig({
   },
   webServer: SHOULD_START_WEB_SERVER
     ? {
-        command: `SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} ENABLE_TEST_SUPPORT=true USE_REAL_GITHUB_APP=false SEED_DATABASE=false PORT=${PORT} WORKFLOW_TARGET_WORLD=local WORKFLOW_LOCAL_DATA_DIR=${SHELL_SAFE_WORKFLOW_DATA_DIR} WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS=false pnpm dev --hostname ${HOST} --port ${PORT}`,
+        command: `rm -rf ${SHELL_SAFE_WORKFLOW_DATA_DIR} && SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} ENABLE_TEST_SUPPORT=true USE_REAL_GITHUB_APP=false SEED_DATABASE=false PORT=${PORT} WORKFLOW_TARGET_WORLD=local WORKFLOW_LOCAL_DATA_DIR=${SHELL_SAFE_WORKFLOW_DATA_DIR} WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS=false pnpm dev --hostname ${HOST} --port ${PORT}`,
         url: `${BASE_URL}/api/auth/session`,
         timeout: 90_000,
         reuseExistingServer: REUSE_EXISTING_SERVER,

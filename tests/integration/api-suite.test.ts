@@ -4376,6 +4376,17 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
           org_cla: true,
         },
         {
+          user_name: "catchup-current-signer",
+          repo_owner: "fiveonefour",
+          repo_name: "sdk",
+          gist_name: "CLA.md",
+          gist_url: MIG_GIST_URL,
+          gist_version: MIG_REV_3_NEW,
+          signed_at: "2024-08-02T13:00:00Z",
+          revoked_at: null,
+          org_cla: true,
+        },
+        {
           user_name: "catchup-newver-signer",
           repo_owner: "fiveonefour",
           repo_name: "sdk",
@@ -4460,13 +4471,13 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
     assertEqual(acked.status, "completed", "acknowledged catch-up completed")
     if (acked.status === "completed") {
       assertEqual(acked.summary.status, "completed", "catch-up summary status is completed")
-      assertEqual(acked.summary.importedSignatures, 2, "2 new signatures imported")
+      assertEqual(acked.summary.importedSignatures, 3, "3 new signatures imported")
       assertEqual(acked.summary.newVersions.length, 1, "1 new version archived in summary")
       assertEqual(acked.summary.newVersions[0].sha256, shaV3New, "new version sha recorded")
       assertEqual(
         acked.summary.newVersions[0].signers.join(","),
         "catchup-newver-signer",
-        "new version signer listed"
+        "new version lists only must-sign-again signers (excludes already-current signers)"
       )
       assertEqual(acked.summary.recheckRunId, "wrun_mock_recheck", "recheck started for active org")
     }
@@ -4474,6 +4485,14 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
       (await getMigrationForOrg("org_1", draft.id))?.activationRecheckRunId,
       "wrun_mock_recheck",
       "activation_recheck_run_id recorded on migration when activated during catching_up"
+    )
+    const caughtUpAudit = (
+      await sql`SELECT payload FROM audit_events WHERE org_id = 'org_1' AND event_type = 'migration.caught_up' ORDER BY created_at DESC LIMIT 1`
+    )[0]
+    assertEqual(
+      (caughtUpAudit?.payload as { recheckRunId?: string } | undefined)?.recheckRunId,
+      "wrun_mock_recheck",
+      "migration.caught_up audit records recheckRunId"
     )
 
     assertEqual(mockStartWorkflow.mock.calls.length, 1, "start(runClaRecheckWorkflow) called once")

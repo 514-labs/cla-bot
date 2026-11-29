@@ -229,13 +229,13 @@ export async function registerMigrationFile(
     return fail(404, "Uploaded file not found.")
   }
   if (stored.size > MAX_MIGRATION_FILE_BYTES) {
-    await store.delete(input.pathname).catch(() => undefined)
+    await discardUploadedFile(org, actor, migrationId, input.pathname)
     return fail(413, "The file is too large.")
   }
   const name = input.name.trim().slice(0, 200) || "export"
   const parsed = parseClaAssistantExport(name, new TextDecoder().decode(stored.bytes))
   if (!parsed.ok) {
-    await store.delete(input.pathname).catch(() => undefined)
+    await discardUploadedFile(org, actor, migrationId, input.pathname)
     return fail(422, parsed.error)
   }
 
@@ -255,19 +255,23 @@ export async function registerMigrationFile(
     maxFiles: MAX_MIGRATION_FILES,
   })
   if (!updated) {
-    await store.delete(input.pathname).catch(() => undefined)
+    await discardUploadedFile(org, actor, migrationId, input.pathname)
     return fail(
       409,
       "The migration changed while the file was uploading, or has 10 files. Try again."
     )
   }
+  let current = updated
   if (updated.status === "awaiting_review" && input.kind === "initial") {
-    await transitionMigration({
-      orgId: org.id,
-      migrationId,
-      from: ["awaiting_review"],
-      to: "draft",
-    })
+    current =
+      (await transitionMigration({
+        orgId: org.id,
+        migrationId,
+        from: ["awaiting_review"],
+        to: "draft",
+      })) ??
+      (await getMigrationForOrg(org.id, migrationId)) ??
+      updated
   }
   await audit(org, actor, "migration.file_added", {
     migrationId,
@@ -278,7 +282,7 @@ export async function registerMigrationFile(
     signatureRows: parsed.rows.length,
   })
   return ok({
-    migration: publicMigration(updated),
+    migration: publicMigration(current),
     file: {
       name,
       size: stored.size,
@@ -287,6 +291,27 @@ export async function registerMigrationFile(
       rows: parsed.rows.length,
     },
   })
+}
+
+/**
+ * Delete an uploaded file that wasn't recorded (refused or failed
+ * registration). A failed delete is audited so it can be cleaned up.
+ */
+export async function discardUploadedFile(
+  org: Org,
+  actor: Actor,
+  migrationId: string,
+  pathname: string
+) {
+  try {
+    await getMigrationFileStore().delete(pathname)
+  } catch (error) {
+    await audit(org, actor, "migration.file_delete_failed", {
+      migrationId,
+      pathname,
+      error: error instanceof Error ? error.message : String(error),
+    }).catch(() => undefined)
+  }
 }
 
 export async function startMigrationAnalysis(org: Org, actor: Actor, migrationId: string) {
@@ -536,6 +561,8 @@ async function startImport(org: Org, actor: Actor, migration: OrgMigration) {
 }
 
 export async function retryMigrationImport(org: Org, actor: Actor, migrationId: string) {
+  const freshOrg = await getOrganizationById(org.id)
+  if (freshOrg?.isActive) return fail(409, "Pause CLA Bot before retrying the import.")
   const importing = await transitionMigration({
     orgId: org.id,
     migrationId,

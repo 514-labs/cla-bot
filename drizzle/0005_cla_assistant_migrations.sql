@@ -11,7 +11,6 @@ CREATE TABLE "org_migration_people" (
 	"skip_reason" text,
 	"newest_sha256" text,
 	"signatures" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"skipped_signatures" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"first_signed_at" text
 );
 --> statement-breakpoint
@@ -71,6 +70,7 @@ ALTER TABLE "org_migration_people" ADD CONSTRAINT "org_migration_people_migratio
 ALTER TABLE "org_migration_versions" ADD CONSTRAINT "org_migration_versions_migration_id_org_migrations_id_fk" FOREIGN KEY ("migration_id") REFERENCES "public"."org_migrations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "org_migrations" ADD CONSTRAINT "org_migrations_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "org_migrations" ADD CONSTRAINT "org_migrations_created_by_user_id_users_id_fk" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "org_migration_people_migration_id_idx" ON "org_migration_people" USING btree ("migration_id");--> statement-breakpoint
 CREATE INDEX "org_migration_people_result_idx" ON "org_migration_people" USING btree ("migration_id","result");--> statement-breakpoint
 CREATE INDEX "org_migration_versions_migration_id_idx" ON "org_migration_versions" USING btree ("migration_id");--> statement-breakpoint
 CREATE INDEX "org_migrations_org_id_idx" ON "org_migrations" USING btree ("org_id");--> statement-breakpoint
