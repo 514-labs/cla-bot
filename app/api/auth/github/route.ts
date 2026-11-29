@@ -5,6 +5,7 @@ import { createSessionToken, getSessionCookieOptions } from "@/lib/auth"
 import { encryptSecret } from "@/lib/security/encryption"
 import { sanitizeReturnTo } from "@/lib/security/return-to"
 import { getGitHubApiBaseUrl, getGitHubWebBaseUrl } from "@/lib/github/base-urls"
+import { resolveGitHubEmail } from "@/lib/github/user-email"
 
 const OAUTH_STATE_COOKIE = "cla-github-oauth-state"
 const OAUTH_STATE_TTL_SECONDS = 60 * 10
@@ -19,12 +20,6 @@ const OAUTH_STATE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 type OAuthStateCookie = {
   nonce: string
   returnTo: string
-}
-
-type ResolvedGitHubEmail = {
-  email: string
-  verified: boolean
-  source: "profile" | "primary_verified" | "verified" | "any" | "none"
 }
 
 /**
@@ -281,78 +276,4 @@ function clearOAuthStateCookie(response: NextResponse) {
     path: "/",
     maxAge: 0,
   })
-}
-
-async function resolveGitHubEmail(
-  accessToken: string,
-  profileEmail: unknown
-): Promise<ResolvedGitHubEmail> {
-  if (typeof profileEmail === "string" && profileEmail.trim()) {
-    return {
-      email: profileEmail.trim(),
-      verified: false,
-      source: "profile",
-    }
-  }
-
-  try {
-    const emailsRes = await fetch(`${getGitHubApiBaseUrl()}/user/emails`, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/vnd.github+json",
-      },
-    })
-
-    if (!emailsRes.ok) {
-      return {
-        email: "",
-        verified: false,
-        source: "none",
-      }
-    }
-
-    const emails = (await emailsRes.json()) as Array<{
-      email?: string
-      primary?: boolean
-      verified?: boolean
-    }>
-
-    const primaryVerified = emails.find((entry) => entry.primary && entry.verified && entry.email)
-    if (primaryVerified?.email) {
-      return {
-        email: primaryVerified.email,
-        verified: true,
-        source: "primary_verified",
-      }
-    }
-
-    const verified = emails.find((entry) => entry.verified && entry.email)
-    if (verified?.email) {
-      return {
-        email: verified.email,
-        verified: true,
-        source: "verified",
-      }
-    }
-
-    const any = emails.find((entry) => entry.email)
-    if (any?.email) {
-      return {
-        email: any.email,
-        verified: Boolean(any.verified),
-        source: "any",
-      }
-    }
-    return {
-      email: "",
-      verified: false,
-      source: "none",
-    }
-  } catch {
-    return {
-      email: "",
-      verified: false,
-      source: "none",
-    }
-  }
 }
