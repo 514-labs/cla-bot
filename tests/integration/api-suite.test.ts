@@ -4506,6 +4506,222 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
   }
 })
 
+// ==========================================
+// 17. MIGRATION API (routes, access, files)
+// ==========================================
+
+const MIGRATION_FIXTURE_JSON = JSON.stringify([
+  {
+    user_name: "alice-chen",
+    repo_owner: "fiveonefour",
+    repo_name: "sdk",
+    gist_name: "cla.md",
+    gist_url: "https://gist.github.com/fiveonefour/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    gist_version: "1111111111111111111111111111111111111111",
+    signed_at: "2024-03-04T10:00:00.000Z",
+    revoked_at: "",
+    org_cla: true,
+  },
+])
+
+async function migrationAuditCount() {
+  const rows =
+    await sql`SELECT count(*)::int AS n FROM audit_events WHERE event_type LIKE 'migration.%'`
+  return Number(rows[0]?.n ?? 0)
+}
+
+async function createMigrationForTest(baseUrl: string, orgSlug = "fiveonefour") {
+  const res = await fetch(`${baseUrl}/api/admin/orgs/${orgSlug}/migrations`, { method: "POST" })
+  const data = await res.json()
+  return { res, data, id: data.migration?.id as string }
+}
+
+async function uploadForTest(
+  baseUrl: string,
+  migrationId: string,
+  body: string,
+  options: { name?: string; kind?: "initial" | "catch_up"; orgSlug?: string } = {}
+) {
+  const name = encodeURIComponent(options.name ?? "signatures.json")
+  const res = await fetch(
+    `${baseUrl}/api/admin/orgs/${options.orgSlug ?? "fiveonefour"}/migrations/${migrationId}/upload?kind=${options.kind ?? "initial"}&name=${name}`,
+    { method: "POST", body }
+  )
+  return { res, data: await res.json() }
+}
+
+test("Migration API: access is limited to the org's admin and failures are not audited", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const before = await migrationAuditCount()
+
+  const anonymous = await nativeFetch(`${baseUrl}/api/admin/orgs/fiveonefour/migrations`, {
+    method: "POST",
+  })
+  assertEqual(anonymous.status, 401, "signed out is 401")
+
+  await switchRole(baseUrl, "contributor")
+  const contributor = await fetch(`${baseUrl}/api/admin/orgs/fiveonefour/migrations`, {
+    method: "POST",
+  })
+  assertEqual(contributor.status, 403, "non-admin is 403")
+
+  await switchRole(baseUrl, "admin")
+  const unknown = await fetch(`${baseUrl}/api/admin/orgs/no-such-org/migrations`)
+  assertEqual(unknown.status, 404, "unknown org is 404")
+
+  assertEqual(await migrationAuditCount(), before, "no migration audit events for refused requests")
+})
+
+test("Migration API: one active migration per org, started once", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+
+  const first = await createMigrationForTest(baseUrl)
+  assertEqual(first.res.status, 201, "first create is 201")
+  assertEqual(first.data.migration.status, "draft", "starts as draft")
+
+  const second = await createMigrationForTest(baseUrl)
+  assertEqual(second.res.status, 200, "second create returns the existing migration")
+  assertEqual(second.id, first.id, "same migration")
+
+  const overview = await fetch(`${baseUrl}/api/admin/orgs/fiveonefour/migrations`).then((r) =>
+    r.json()
+  )
+  assertEqual(overview.migration.id, first.id, "overview shows it")
+  assertEqual(overview.uploadMode, "local", "tests use the local file store")
+  assert(!("analyzeRunId" in overview.migration), "run ids stay server-side")
+
+  const started =
+    await sql`SELECT count(*)::int AS n FROM audit_events WHERE event_type = 'migration.started'`
+  assertEqual(Number(started[0]?.n), 1, "one migration.started event")
+})
+
+test("Migration API: uploads are parsed, recorded with a server checksum, and gated by status", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+  const { id } = await createMigrationForTest(baseUrl)
+
+  const good = await uploadForTest(baseUrl, id, MIGRATION_FIXTURE_JSON)
+  assertEqual(good.res.status, 200, "valid export accepted")
+  assertEqual(good.data.file.rows, 1, "one signature row read")
+  assertEqual(good.data.file.format, "json", "detected JSON")
+  assertEqual(good.data.migration.files.length, 1, "file recorded")
+  const [stored] = await sql`SELECT files FROM org_migrations WHERE id = ${id}`
+  const files = stored?.files as { sha256: string; pathname: string }[]
+  assertEqual(
+    files[0]?.sha256,
+    sha256Hex(MIGRATION_FIXTURE_JSON),
+    "checksum computed by the server"
+  )
+  assert(
+    files[0]?.pathname.startsWith(`migrations/org_1/${id}/`),
+    "stored under the org and migration"
+  )
+
+  const bad = await uploadForTest(baseUrl, id, '[{"user_name":"x"}]', { name: "bad.json" })
+  assertEqual(bad.res.status, 422, "unreadable export rejected")
+  assert(String(bad.data.error).includes("bad.json"), "error names the file")
+
+  const catchUpTooEarly = await uploadForTest(baseUrl, id, MIGRATION_FIXTURE_JSON, {
+    kind: "catch_up",
+  })
+  assertEqual(catchUpTooEarly.res.status, 409, "catch-up files only after import")
+})
+
+test("Migration API: file registration can't point at another org or migration", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+  const { id } = await createMigrationForTest(baseUrl)
+  const other = await createMigrationForTest(baseUrl, "moose-stack")
+
+  for (const pathname of [
+    `migrations/org_2/${other.id}/x.json`,
+    `migrations/org_1/${id}/../${other.id}/x.json`,
+    `migrations/org_1/${id}/nested/x.json`,
+    "https://evil.example/x.json",
+  ]) {
+    const res = await fetch(`${baseUrl}/api/admin/orgs/fiveonefour/migrations/${id}/files`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pathname, name: "x.json", kind: "initial" }),
+    })
+    assertEqual(res.status, 400, `rejected ${pathname}`)
+  }
+
+  const crossOrg = await fetch(
+    `${baseUrl}/api/admin/orgs/fiveonefour/migrations/${other.id}/cancel`,
+    { method: "POST" }
+  )
+  assertEqual(crossOrg.status, 409, "another org's migration id is not found in this org")
+  const [row] = await sql`SELECT status FROM org_migrations WHERE id = ${other.id}`
+  assertEqual(row?.status, "draft", "other org's migration untouched")
+})
+
+test("Migration API: cancel frees the org for a new migration and deletes staged files", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+  const { id } = await createMigrationForTest(baseUrl)
+  await uploadForTest(baseUrl, id, MIGRATION_FIXTURE_JSON)
+
+  const cancel = await fetch(`${baseUrl}/api/admin/orgs/fiveonefour/migrations/${id}/cancel`, {
+    method: "POST",
+  })
+  assertEqual(cancel.status, 200, "cancelled")
+  const [row] = await sql`SELECT status, files_deleted_at FROM org_migrations WHERE id = ${id}`
+  assertEqual(row?.status, "cancelled", "status cancelled")
+  assert(row?.files_deleted_at !== null, "staged files deleted")
+
+  const next = await createMigrationForTest(baseUrl)
+  assertEqual(next.res.status, 201, "a new migration can start")
+  assert(next.id !== id, "it's a new one")
+})
+
+test("Migration API: an expired review is closed on the next read", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+  const { id } = await createMigrationForTest(baseUrl)
+  await sql`UPDATE org_migrations SET status = 'awaiting_review', expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ${id}`
+
+  const created = await createMigrationForTest(baseUrl)
+  assertEqual(created.res.status, 201, "create expires the stale review first")
+  const [row] = await sql`SELECT status FROM org_migrations WHERE id = ${id}`
+  assertEqual(row?.status, "expired", "old one expired")
+  const expiredEvents =
+    await sql`SELECT count(*)::int AS n FROM audit_events WHERE event_type = 'migration.expired'`
+  assertEqual(Number(expiredEvents[0]?.n), 1, "expiry audited")
+})
+
+test("Migration API: actions outside their status are refused", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await switchRole(baseUrl, "admin")
+  const { id } = await createMigrationForTest(baseUrl)
+  const base = `${baseUrl}/api/admin/orgs/fiveonefour/migrations/${id}`
+  const post = (action: string, body?: unknown) =>
+    fetch(`${base}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    })
+
+  assertEqual((await post("analyze")).status, 400, "analyze needs a file")
+  assertEqual((await post("confirm")).status, 409, "confirm needs a reviewed analysis")
+  assertEqual((await post("retry")).status, 409, "retry needs a failed import")
+  assertEqual((await post("undo")).status, 409, "undo needs an import")
+  assertEqual((await post("finish")).status, 409, "finish needs the checklist")
+  assertEqual(
+    (await post("checklist", { requiredCheck: true })).status,
+    409,
+    "checklist after import"
+  )
+  assertEqual((await post("catch-up")).status, 400, "catch-up needs a fresh export")
+  assertEqual((await post("nope")).status, 404, "unknown action")
+  assertEqual(
+    (await post("selection", { excludedSha256s: ["nothex"] })).status,
+    400,
+    "bad selection"
+  )
+})
+
 async function runAllTests(baseUrl: string): Promise<TestResult[]> {
   const results: TestResult[] = []
 

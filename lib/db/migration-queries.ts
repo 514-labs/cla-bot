@@ -21,7 +21,7 @@ import {
   users,
 } from "./schema"
 
-export const TERMINAL_MIGRATION_STATUSES = [
+const TERMINAL_MIGRATION_STATUSES = [
   "completed",
   "cancelled",
   "expired",

@@ -69,7 +69,7 @@ export type MigrationPlanInput = {
   currentChoice: CurrentChoice
 }
 
-export type PlannedVersion = {
+type PlannedVersion = {
   sha256: string
   text: string
   sources: { gistUrl: string; revision: string; fileName: string }[]
@@ -86,7 +86,7 @@ export type MissingVersion = {
   signatureCount: number
 }
 
-export type SkipReason =
+type SkipReason =
   | "bot_account"
   | "github_user_not_found"
   | "username_belongs_to_other_account"
@@ -95,7 +95,7 @@ export type SkipReason =
   | "missing_version"
   | "version_excluded"
 
-export type PlannedSignature = {
+type PlannedSignature = {
   sha256: string
   /** Earliest non-revoked date for this person and version. */
   signedAt: string
@@ -107,7 +107,7 @@ export type PlannedSignature = {
   alreadyInClaBot: boolean
 }
 
-export type PlannedPerson = {
+type PlannedPerson = {
   usernameInFile: string
   account: ResolvedAccount | null
   result: "current" | "must_sign_again" | "skipped"

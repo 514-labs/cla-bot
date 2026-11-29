@@ -43,8 +43,8 @@ import { runMigrationAnalyzeWorkflow } from "@/workflows/cla-assistant-migration
 import { runMigrationCatchUpWorkflow } from "@/workflows/cla-assistant-migration-catch-up"
 import { runMigrationImportWorkflow } from "@/workflows/cla-assistant-migration-import"
 
-export const MIGRATION_REVIEW_DAYS = 14
-export const MAX_MIGRATION_FILES = 10
+const MIGRATION_REVIEW_DAYS = 14
+const MAX_MIGRATION_FILES = 10
 export const MAX_MIGRATION_FILE_BYTES = 20 * 1024 * 1024
 
 type Org = NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>
@@ -376,7 +376,7 @@ export async function updateMigrationSelection(
   return getMigrationOverview(org)
 }
 
-export function reviewDeadline(now = Date.now()) {
+function reviewDeadline(now = Date.now()) {
   return new Date(now + MIGRATION_REVIEW_DAYS * 24 * 60 * 60 * 1000).toISOString()
 }
 
