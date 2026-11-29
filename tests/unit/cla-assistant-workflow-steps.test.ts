@@ -298,6 +298,7 @@ describe("buildImportPayloads", () => {
             alreadyInClaBot: false,
           },
         ],
+        skippedSignatures: [],
         firstSignedAt: "2024-06-01T10:00:00.000Z",
       },
     ]
@@ -355,7 +356,8 @@ describe("buildImportPayloads", () => {
       previousClaSha256: "old_sha",
     })
 
-    // Retry after previousClaSnapshot was already recorded does not overwrite previousCla.
+    // Retry after previousClaSnapshot was already recorded preserves previousCla and
+    // produces the same archives, users, signatures, and target CLA payloads.
     const retryAttempt = buildImportPayloads({
       org: { claText: "# CLA v2", claTextSha256: SHA_2 },
       migration: {
@@ -367,6 +369,10 @@ describe("buildImportPayloads", () => {
       people: peopleRows,
     })
     expect(retryAttempt.previousClaSnapshot).toBeNull()
+    expect(retryAttempt.archivesToInsert).toEqual(firstAttempt.archivesToInsert)
+    expect(retryAttempt.usersToEnsure).toEqual(firstAttempt.usersToEnsure)
+    expect(retryAttempt.signaturesToInsert).toEqual(firstAttempt.signaturesToInsert)
+    expect(retryAttempt.targetCurrentCla).toEqual(firstAttempt.targetCurrentCla)
     expect(retryAttempt.postImportClaSha256).toBe(SHA_2)
   })
 })

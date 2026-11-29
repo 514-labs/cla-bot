@@ -1,7 +1,7 @@
 import type { MigrationFile } from "@/lib/db/migration-queries"
 import { getMigrationFileStore } from "@/lib/migration/file-store"
 
-export class StagedFileChangedError extends Error {
+class StagedFileChangedError extends Error {
   constructor(name: string) {
     super(`${name} changed after it was uploaded. Upload it again.`)
     this.name = "StagedFileChangedError"

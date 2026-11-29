@@ -93,6 +93,7 @@ describe("getMigrationGitHubToken", () => {
 describe("getGistRevision (HTTP)", () => {
   it("fetches a revision, skips metadata file, computes sha256, and reads matching committed_at", async () => {
     const agreementText = "# Individual CLA v1\n\nI agree."
+    const mixedRev = "a1b2c3d4e5f60718293a4b5c6d7e8f901234abcd"
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
         html_url: `https://gist.github.com/acme/${GIST_ID}`,
@@ -102,24 +103,24 @@ describe("getGistRevision (HTTP)", () => {
         },
         history: [
           { version: REV_2, committed_at: "2025-05-01T00:00:00Z" },
-          { version: REV_1, committed_at: "2024-01-15T12:30:00Z" },
+          { version: mixedRev, committed_at: "2024-01-15T12:30:00Z" },
         ],
       })
     )
 
-    const result = await getGistRevision("ghu_tok", GIST_ID, REV_1.toUpperCase(), {
+    const result = await getGistRevision("ghu_tok", GIST_ID, mixedRev.toUpperCase(), {
       fetchImpl: fetchMock,
     })
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [calledUrl, calledInit] = fetchMock.mock.calls[0]
-    expect(calledUrl).toBe(`https://api.github.com/gists/${GIST_ID}/${REV_1}`)
+    expect(calledUrl).toBe(`https://api.github.com/gists/${GIST_ID}/${mixedRev}`)
     expect((calledInit?.headers as Record<string, string>).Authorization).toBe("Bearer ghu_tok")
 
     expect(result).toEqual({
       status: "fetched",
       gistUrl: `https://gist.github.com/acme/${GIST_ID}`,
-      revision: REV_1,
+      revision: mixedRev,
       fileName: "CLA.md",
       text: agreementText,
       sha256: await sha256Hex(agreementText),
@@ -599,5 +600,72 @@ describe("mock migration GitHub store", () => {
     resetMockMigrationGitHub()
     expect((await getGistRevision("mock-tok", GIST_ID, REV_1)).status).toBe("missing")
     expect((await getUsersByLogin("mock-tok", ["alice"])).get("alice")).toBeNull()
+  })
+
+  it("recomputes head by max committedAt when explicitHead is false and validates failures before mutating state", async () => {
+    vi.stubEnv("USE_REAL_GITHUB_APP", "false")
+
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: GIST_ID,
+          revision: REV_1,
+          fileName: "CLA.md",
+          text: "# CLA v1",
+          committedAt: "2024-06-01T00:00:00Z",
+        },
+        {
+          gistId: GIST_ID,
+          revision: REV_2,
+          fileName: "CLA.md",
+          text: "# CLA v2",
+          committedAt: "2025-01-01T00:00:00Z",
+        },
+      ],
+    })
+    const initialHead = await getGistHead("mock-tok", GIST_ID)
+    expect(initialHead.status).toBe("fetched")
+    if (initialHead.status === "fetched") {
+      expect(initialHead.revision).toBe(REV_2)
+    }
+
+    // Moving the previous head (REV_2) to an earlier committedAt must promote REV_1.
+    seedMockMigrationGitHub({
+      gists: [
+        {
+          gistId: GIST_ID,
+          revision: REV_2,
+          fileName: "CLA.md",
+          text: "# CLA v2 backdated",
+          committedAt: "2023-01-01T00:00:00Z",
+        },
+      ],
+    })
+    const recomputedHead = await getGistHead("mock-tok", GIST_ID)
+    expect(recomputedHead.status).toBe("fetched")
+    if (recomputedHead.status === "fetched") {
+      expect(recomputedHead.revision).toBe(REV_1)
+    }
+
+    // Invalid failure method name must throw before mutating gists or users.
+    expect(() =>
+      seedMockMigrationGitHub({
+        users: [
+          {
+            githubUserId: "999",
+            login: "should-not-be-seeded",
+            name: "Nope",
+            avatarUrl: "",
+            createdAt: "2020-01-01T00:00:00Z",
+          },
+        ],
+        failures: {
+          notARealMethod: { status: 500 },
+        } as unknown as Parameters<typeof seedMockMigrationGitHub>[0]["failures"],
+      })
+    ).toThrow(/Unknown mock migration GitHub method/)
+
+    const users = await getUsersByLogin("mock-tok", ["should-not-be-seeded"])
+    expect(users.get("should-not-be-seeded")).toBeNull()
   })
 })

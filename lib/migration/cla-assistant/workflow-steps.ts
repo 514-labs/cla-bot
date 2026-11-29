@@ -16,7 +16,7 @@ import type {
   OrgMigrationVersionRow,
 } from "@/lib/db/migration-queries"
 import { getUserById } from "@/lib/db/queries"
-import { getMigrationFileStore } from "@/lib/migration/file-store"
+import { readStagedFile } from "@/lib/migration/staged-files"
 import { parseGistId } from "./gist"
 import { getGistVersions, getUsersByLogin } from "./github"
 import { type ClaAssistantSignatureRow, parseClaAssistantExport } from "./parse"
@@ -73,7 +73,7 @@ export function normalizeSelection(
   return { excludedSha256s, currentChoice }
 }
 
-/** Read and parse staged migration export files from the file store. */
+/** Read, integrity-verify, and parse staged migration export files from the file store. */
 export async function readAndParseMigrationFiles(
   files: readonly MigrationFile[]
 ): Promise<ClaAssistantSignatureRow[]> {
@@ -81,13 +81,10 @@ export async function readAndParseMigrationFiles(
     throw new Error("No CLA Assistant export files have been uploaded for this migration.")
   }
 
-  const store = getMigrationFileStore()
-  const decoder = new TextDecoder("utf-8")
   const rows: ClaAssistantSignatureRow[] = []
 
   for (const file of files) {
-    const { bytes } = await store.read(file.pathname)
-    const content = decoder.decode(bytes)
+    const content = await readStagedFile(file)
     const parsed = parseClaAssistantExport(file.name, content)
     if (!parsed.ok) {
       throw new Error(parsed.error)
@@ -214,6 +211,7 @@ function plannedPeopleToRows(plan: MigrationPlan): AnalysisPersonInput[] {
     skipReason: person.skipReason,
     newestSha256: person.newestSha256,
     signatures: person.signatures as unknown as Record<string, unknown>[],
+    skippedSignatures: person.skippedSignatures as unknown as Record<string, unknown>[],
     firstSignedAt: person.firstSignedAt || null,
   }))
 }

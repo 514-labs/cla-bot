@@ -17,7 +17,6 @@ import {
   orgMigrationPeople,
   orgMigrations,
   orgMigrationVersions,
-  organizations,
   users,
 } from "./schema"
 
@@ -284,16 +283,18 @@ export async function saveAnalysis(params: {
     inserted_people as (
       insert into org_migration_people (
         id, migration_id, username_in_file, github_user_id, github_login, github_created_at,
-        name, avatar_url, result, skip_reason, newest_sha256, signatures, first_signed_at
+        name, avatar_url, result, skip_reason, newest_sha256, signatures, skipped_signatures,
+        first_signed_at
       )
       select p.id, g.id, p.username_in_file, p.github_user_id, p.github_login,
         p.github_created_at, p.name, p.avatar_url, p.result, p.skip_reason, p.newest_sha256,
-        coalesce(p.signatures, '[]'::jsonb), p.first_signed_at
+        coalesce(p.signatures, '[]'::jsonb), coalesce(p.skipped_signatures, '[]'::jsonb),
+        p.first_signed_at
       from guard g
       cross join jsonb_to_recordset(${JSON.stringify(people.map(toPersonRecord))}::jsonb) as p(
         id text, username_in_file text, github_user_id text, github_login text,
         github_created_at text, name text, avatar_url text, result text, skip_reason text,
-        newest_sha256 text, signatures jsonb, first_signed_at text
+        newest_sha256 text, signatures jsonb, skipped_signatures jsonb, first_signed_at text
       )
     )
     update org_migrations
@@ -336,6 +337,7 @@ function toPersonRecord(person: AnalysisPersonInput & { id: string }) {
     skip_reason: person.skipReason,
     newest_sha256: person.newestSha256,
     signatures: person.signatures,
+    skipped_signatures: person.skippedSignatures,
     first_signed_at: person.firstSignedAt,
   }
 }
@@ -563,21 +565,6 @@ export async function insertMigratedSignatures(params: {
     })
     .returning()
   return rows.length
-}
-
-/** Set the org's current CLA to a migrated version's text. */
-export async function setOrganizationClaFromMigration(params: {
-  orgId: string
-  claText: string
-  claSha256: string
-}) {
-  const db = await ensureDbReady()
-  const rows = await db
-    .update(organizations)
-    .set({ claText: params.claText, claTextSha256: params.claSha256 })
-    .where(eq(organizations.id, params.orgId))
-    .returning()
-  return rows[0] ?? null
 }
 
 /**

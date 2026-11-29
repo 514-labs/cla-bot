@@ -91,6 +91,16 @@ export function resetMockMigrationGitHub(): void {
 
 /** Seed or update mock migration GitHub fixtures (callable from `/api/test-support`). */
 export function seedMockMigrationGitHub(input: SeedMockMigrationGitHubInput): void {
+  if (input.failures) {
+    for (const method of Object.keys(input.failures)) {
+      if (!VALID_METHODS.has(method as MockMigrationGitHubMethod)) {
+        throw new Error(
+          `Unknown mock migration GitHub method "${method}". Valid: ${[...VALID_METHODS].join(", ")}`
+        )
+      }
+    }
+  }
+
   const state = getState()
 
   if (input.gists) {
@@ -120,12 +130,13 @@ export function seedMockMigrationGitHub(input: SeedMockMigrationGitHubInput): vo
         stored.headRevision = revision
         stored.explicitHead = true
       } else if (!stored.explicitHead) {
-        const currentHead = stored.headRevision
-          ? stored.revisions.get(stored.headRevision)
-          : undefined
-        if (!currentHead || committedAt >= currentHead.committedAt) {
-          stored.headRevision = revision
+        let latest: StoredRevision | null = null
+        for (const candidate of stored.revisions.values()) {
+          if (!latest || candidate.committedAt >= latest.committedAt) {
+            latest = candidate
+          }
         }
+        stored.headRevision = latest?.revision ?? null
       }
 
       state.gists.set(gistId, stored)
@@ -147,11 +158,6 @@ export function seedMockMigrationGitHub(input: SeedMockMigrationGitHubInput): vo
 
   if (input.failures) {
     for (const [method, failure] of Object.entries(input.failures)) {
-      if (!VALID_METHODS.has(method as MockMigrationGitHubMethod)) {
-        throw new Error(
-          `Unknown mock migration GitHub method "${method}". Valid: ${[...VALID_METHODS].join(", ")}`
-        )
-      }
       const typedMethod = method as MockMigrationGitHubMethod
       if (failure === null || failure === undefined) {
         state.failures.delete(typedMethod)

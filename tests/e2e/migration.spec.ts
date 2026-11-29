@@ -12,6 +12,8 @@ const FIXTURE_REV_1 = "1111111111111111111111111111111111111111"
 const FIXTURE_REV_2 = "2222222222222222222222222222222222222222"
 const SHOTS_DIR = process.env.MIGRATION_SHOTS_DIR?.trim() || ""
 
+test.use({ actionTimeout: 15_000 })
+
 test.beforeEach(async ({ context }) => {
   clearSessionCookieCache()
   await context.clearCookies()
@@ -47,7 +49,7 @@ async function gotoStable(page: Page, path: string, attempts = 3) {
   }
 }
 
-async function hideOverlaysForShots(page: Page) {
+async function hideOverlays(page: Page) {
   await page.evaluate(() => {
     const styleId = "migration-e2e-hide-overlays"
     if (document.getElementById(styleId)) return
@@ -73,7 +75,7 @@ async function captureStep(page: Page, stepName: string) {
   if (!SHOTS_DIR) return
   await mkdir(SHOTS_DIR, { recursive: true })
   const priorViewport = page.viewportSize()
-  await hideOverlaysForShots(page)
+  await hideOverlays(page)
 
   for (const [width, height] of [
     [1280, 800],
@@ -141,6 +143,8 @@ async function seedMigrationGitHub(baseURL: string) {
 
 async function advanceToAgreementsStep(page: Page, options?: { capture?: boolean }) {
   await gotoStable(page, "/admin/fiveonefour/migrate")
+  // Always hide the offline c15t consent banner so it cannot intercept clicks on 390px viewports.
+  await hideOverlays(page)
 
   const startButton = page.getByTestId("migration-start")
   await expect(startButton).toBeVisible()

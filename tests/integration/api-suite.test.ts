@@ -3905,7 +3905,7 @@ test("Migration workflows: analyze -> stored re-plan -> import -> PR webhook con
 
     const afterAnalyze = await getMigrationForOrg("org_1", draft.id)
     assertEqual(afterAnalyze?.status, "awaiting_review", "migration row is awaiting_review")
-    assert(afterAnalyze?.expiresAt !== null, "expiresAt stamped ~14 days out")
+    assert(Boolean(afterAnalyze?.expiresAt), "expiresAt stamped ~14 days out")
 
     const storedVersions = await listMigrationVersions(draft.id)
     assertEqual(storedVersions.length, 3, "2 fetched versions + 1 missing revision stored")
@@ -4416,23 +4416,40 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
       acknowledgedMissingVersions: false,
     })
     assertEqual(unack.status, "needs_acknowledgment", "unacknowledged catch-up requests ack")
+    if (unack.status === "needs_acknowledgment") {
+      assertEqual(
+        unack.summary.status,
+        "needs_acknowledgment",
+        "catch-up summary status is explicit needs_acknowledgment"
+      )
+      assert(
+        unack.summary.missingVersions.some((version) => version.revision === MIG_REV_MISSING),
+        "unack summary lists MIG_REV_MISSING"
+      )
+      assert(
+        unack.summary.skippedDueToMissingVersion.includes("catchup-missing-signer"),
+        "unack summary lists catchup-missing-signer"
+      )
+    }
+    const migrationAfterUnack = await getMigrationForOrg("org_1", draft.id)
+    assertEqual(migrationAfterUnack?.status, "imported", "returns to imported while awaiting ack")
     assertEqual(
-      (await getMigrationForOrg("org_1", draft.id))?.status,
-      "imported",
-      "returns to imported while awaiting ack"
+      (migrationAfterUnack?.catchUpSummary as { status?: string } | null)?.status,
+      "needs_acknowledgment",
+      "persisted catchUpSummary marks needs_acknowledgment"
     )
     const sigCountAfterUnack =
       await sql`SELECT id FROM cla_signatures WHERE migration_id = ${draft.id}`
     assertEqual(sigCountAfterUnack.length, 1, "unacknowledged catch-up imported 0 new signatures")
 
-    // Pass 2: activate org (covers activation during/before catch-up) and re-run with acknowledgment.
-    await sql`UPDATE organizations SET is_active = true WHERE id = 'org_1'`
+    // Pass 2: move to catching_up, activate org during catching_up, and re-run with acknowledgment.
     await transitionMigration({
       orgId: "org_1",
       migrationId: draft.id,
       from: ["imported"],
       to: "catching_up",
     })
+    await sql`UPDATE organizations SET is_active = true WHERE id = 'org_1'`
     const acked = await runMigrationCatchUpWorkflow({
       orgId: "org_1",
       migrationId: draft.id,
@@ -4442,6 +4459,7 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
     })
     assertEqual(acked.status, "completed", "acknowledged catch-up completed")
     if (acked.status === "completed") {
+      assertEqual(acked.summary.status, "completed", "catch-up summary status is completed")
       assertEqual(acked.summary.importedSignatures, 2, "2 new signatures imported")
       assertEqual(acked.summary.newVersions.length, 1, "1 new version archived in summary")
       assertEqual(acked.summary.newVersions[0].sha256, shaV3New, "new version sha recorded")
@@ -4452,6 +4470,11 @@ test("Migration workflows: catch-up handles unacknowledged missing, new archive 
       )
       assertEqual(acked.summary.recheckRunId, "wrun_mock_recheck", "recheck started for active org")
     }
+    assertEqual(
+      (await getMigrationForOrg("org_1", draft.id))?.activationRecheckRunId,
+      "wrun_mock_recheck",
+      "activation_recheck_run_id recorded on migration when activated during catching_up"
+    )
 
     assertEqual(mockStartWorkflow.mock.calls.length, 1, "start(runClaRecheckWorkflow) called once")
     assertEqual(

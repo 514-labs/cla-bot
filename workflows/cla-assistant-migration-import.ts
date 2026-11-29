@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm"
+import { FatalError } from "workflow"
+import { ensureDbReady } from "@/lib/db"
 import {
   ensureMigratedUsers,
   getMigrationForOrg,
@@ -8,7 +11,6 @@ import {
   type MigratedArchiveInput,
   type MigratedUserInput,
   patchMigration,
-  setOrganizationClaFromMigration,
   transitionMigration,
 } from "@/lib/db/migration-queries"
 import { createAuditEvent, getOrganizationById } from "@/lib/db/queries"
@@ -29,9 +31,18 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return chunks
 }
 
+function rowCount(result: unknown): number {
+  if (Array.isArray(result)) return result.length
+  const rows = (result as { rows?: unknown[] } | null)?.rows
+  if (Array.isArray(rows)) return rows.length
+  const counted = (result as { rowCount?: number } | null)?.rowCount
+  return typeof counted === "number" ? counted : 0
+}
+
 export type MigrationImportWorkflowInput = {
   orgId: string
   migrationId: string
+  actor?: AuditActor
 }
 
 export type MigrationImportWorkflowResult =
@@ -54,10 +65,17 @@ export async function runMigrationImportWorkflow(
 ): Promise<MigrationImportWorkflowResult> {
   "use workflow"
 
-  let actor: AuditActor | null = null
+  let actor: AuditActor | null = input.actor ?? null
+  let finalized: {
+    insertedSignatures: number
+    archiveCount: number
+    targetCurrentClaSha256: string | null
+    postImportClaSha256: string | null
+    previousClaSha256: string | null
+  }
 
   try {
-    const plan = await prepareImportStep(input.orgId, input.migrationId)
+    const plan = await prepareImportStep(input.orgId, input.migrationId, input.actor)
     if (!plan.ok) {
       return { status: "skipped" }
     }
@@ -90,32 +108,65 @@ export async function runMigrationImportWorkflow(
       postImportClaSha256: plan.postImportClaSha256,
       previousClaSha256: plan.previousClaSha256,
       importedAt: migratedAt,
-      insertedSignatures,
-      archiveCount: plan.archivesToInsert.length,
-      actor,
     })
 
-    return {
-      status: "imported",
+    finalized = {
       insertedSignatures,
       archiveCount: plan.archivesToInsert.length,
+      targetCurrentClaSha256: plan.targetCurrentCla?.claSha256 ?? null,
       postImportClaSha256: plan.postImportClaSha256,
+      previousClaSha256: plan.previousClaSha256,
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown migration import failure"
-    await failImportStep({
+    const failed = await failImportStep({
       orgId: input.orgId,
       migrationId: input.migrationId,
       error: message,
       actor,
     })
+    if (failed.transitioned) {
+      try {
+        await recordImportFailedAuditStep({
+          orgId: input.orgId,
+          migrationId: input.migrationId,
+          error: message,
+          actor: failed.actor,
+        })
+      } catch (auditError) {
+        console.error("[migration] failed to record migration.import_failed audit:", auditError)
+      }
+    }
     return { status: "import_failed", error: message }
+  }
+
+  try {
+    await recordImportAuditStep({
+      orgId: input.orgId,
+      migrationId: input.migrationId,
+      previousClaSha256: finalized.previousClaSha256,
+      newClaSha256: finalized.targetCurrentClaSha256,
+      postImportClaSha256: finalized.postImportClaSha256,
+      insertedSignatures: finalized.insertedSignatures,
+      archiveCount: finalized.archiveCount,
+      actor,
+    })
+  } catch (auditError) {
+    console.error("[migration] failed to record migration.imported audit events:", auditError)
+  }
+
+  return {
+    status: "imported",
+    insertedSignatures: finalized.insertedSignatures,
+    archiveCount: finalized.archiveCount,
+    postImportClaSha256: finalized.postImportClaSha256,
   }
 }
 
 async function prepareImportStep(
   orgId: string,
-  migrationId: string
+  migrationId: string,
+  inputActor?: AuditActor
 ): Promise<
   | { ok: false }
   | {
@@ -143,7 +194,7 @@ async function prepareImportStep(
   const [versions, people, actor] = await Promise.all([
     listMigrationVersions(migrationId),
     listImportablePeople(migrationId),
-    loadAuditActor(migration.createdByUserId),
+    inputActor ? Promise.resolve(inputActor) : loadAuditActor(migration.createdByUserId),
   ])
 
   const migratedAt = new Date().toISOString()
@@ -219,6 +270,12 @@ async function insertSignaturesBatchStep(params: {
   })
 }
 
+/**
+ * Atomically apply the org's new CLA (guarded by CAS on `previousClaSha256`)
+ * and transition `importing -> imported` with `postImportClaSha256` in a single
+ * SQL statement. This prevents both clobbering concurrent CLA edits and leaving
+ * a partial CLA write without `postImportClaSha256` (which would block undo).
+ */
 async function finalizeImportStep(params: {
   orgId: string
   migrationId: string
@@ -226,31 +283,64 @@ async function finalizeImportStep(params: {
   postImportClaSha256: string | null
   previousClaSha256: string | null
   importedAt: string
-  insertedSignatures: number
-  archiveCount: number
-  actor: AuditActor
 }) {
   "use step"
 
   if (params.targetCurrentCla) {
-    await setOrganizationClaFromMigration({
-      orgId: params.orgId,
-      claText: params.targetCurrentCla.claText,
-      claSha256: params.targetCurrentCla.claSha256,
-    })
+    const db = await ensureDbReady()
+    const now = new Date().toISOString()
+    const result = await db.execute(sql`
+      with guard as (
+        select m.id, m.org_id
+        from org_migrations m
+        join organizations o on o.id = m.org_id
+        where m.id = ${params.migrationId}
+          and m.org_id = ${params.orgId}
+          and m.status = 'importing'
+          and (
+            o.cla_text_sha256 is not distinct from ${params.previousClaSha256}
+            or (
+              m.post_import_cla_sha256 is not distinct from ${params.targetCurrentCla.claSha256}
+              and o.cla_text_sha256 is not distinct from ${params.targetCurrentCla.claSha256}
+            )
+          )
+        for update of m, o
+      ),
+      updated_org as (
+        update organizations o
+        set cla_text = ${params.targetCurrentCla.claText},
+            cla_text_sha256 = ${params.targetCurrentCla.claSha256}
+        from guard g
+        where o.id = g.org_id
+        returning o.id
+      )
+      update org_migrations m
+      set status = 'imported',
+          post_import_cla_sha256 = ${params.postImportClaSha256},
+          imported_at = ${params.importedAt},
+          error = null,
+          updated_at = ${now}
+      from updated_org u
+      where m.id in (select id from guard)
+      returning m.id
+    `)
 
-    await createAuditEvent({
-      eventType: "organization.cla_changed_by_migration",
-      orgId: params.orgId,
-      userId: params.actor.userId,
-      actorGithubId: params.actor.githubId,
-      actorGithubUsername: params.actor.githubUsername,
-      payload: {
-        migrationId: params.migrationId,
-        previousClaSha256: params.previousClaSha256,
-        newClaSha256: params.targetCurrentCla.claSha256,
-      },
-    })
+    if (rowCount(result) > 0) return
+
+    const [org, migration] = await Promise.all([
+      getOrganizationById(params.orgId),
+      getMigrationForOrg(params.orgId, params.migrationId),
+    ])
+    if (
+      migration?.status === "importing" &&
+      org &&
+      org.claTextSha256 !== params.previousClaSha256
+    ) {
+      throw new FatalError(
+        "The organization's CLA changed while the import was running. Undo or retry after resolving the conflict."
+      )
+    }
+    throw new FatalError("Migration is no longer importing; unable to finalize import.")
   }
 
   const transitioned = await transitionMigration({
@@ -265,7 +355,37 @@ async function finalizeImportStep(params: {
     },
   })
 
-  if (!transitioned) return
+  if (!transitioned) {
+    throw new FatalError("Migration is no longer importing; unable to finalize import.")
+  }
+}
+
+async function recordImportAuditStep(params: {
+  orgId: string
+  migrationId: string
+  previousClaSha256: string | null
+  newClaSha256: string | null
+  postImportClaSha256: string | null
+  insertedSignatures: number
+  archiveCount: number
+  actor: AuditActor
+}) {
+  "use step"
+
+  if (params.newClaSha256) {
+    await createAuditEvent({
+      eventType: "organization.cla_changed_by_migration",
+      orgId: params.orgId,
+      userId: params.actor.userId,
+      actorGithubId: params.actor.githubId,
+      actorGithubUsername: params.actor.githubUsername,
+      payload: {
+        migrationId: params.migrationId,
+        previousClaSha256: params.previousClaSha256,
+        newClaSha256: params.newClaSha256,
+      },
+    })
+  }
 
   await createAuditEvent({
     eventType: "migration.imported",
@@ -287,7 +407,7 @@ async function failImportStep(params: {
   migrationId: string
   error: string
   actor: AuditActor | null
-}) {
+}): Promise<{ transitioned: false } | { transitioned: true; actor: AuditActor }> {
   "use step"
 
   const updated = await transitionMigration({
@@ -298,15 +418,27 @@ async function failImportStep(params: {
     patch: { error: params.error },
   })
 
-  if (!updated) return
+  if (!updated) return { transitioned: false }
 
   const actor = params.actor ?? (await loadAuditActor(updated.createdByUserId))
+  return { transitioned: true, actor }
+}
+failImportStep.maxRetries = 5
+
+async function recordImportFailedAuditStep(params: {
+  orgId: string
+  migrationId: string
+  error: string
+  actor: AuditActor
+}) {
+  "use step"
+
   await createAuditEvent({
     eventType: "migration.import_failed",
     orgId: params.orgId,
-    userId: actor.userId,
-    actorGithubId: actor.githubId,
-    actorGithubUsername: actor.githubUsername,
+    userId: params.actor.userId,
+    actorGithubId: params.actor.githubId,
+    actorGithubUsername: params.actor.githubUsername,
     payload: {
       migrationId: params.migrationId,
       error: params.error,

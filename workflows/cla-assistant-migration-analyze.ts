@@ -56,6 +56,18 @@ export async function runMigrationAnalyzeWorkflow(
   "use workflow"
 
   let actor: AuditActor | null = null
+  let persisted:
+    | {
+        saved: true
+        counts: Record<string, unknown>
+        auditPayload: {
+          counts: Record<string, unknown>
+          fetchedVersions: number
+          missingVersions: number
+          expiresAt: string
+        }
+      }
+    | { saved: false }
 
   try {
     const context = await loadAnalyzeContextStep(input.orgId, input.migrationId, input.generation)
@@ -68,7 +80,7 @@ export async function runMigrationAnalyzeWorkflow(
     const gists = await fetchAnalyzeGistsStep(context.token, rows)
     const accounts = await resolveAnalyzeAccountsStep(context.token, rows)
 
-    const persisted = await planAndSaveAnalysisStep({
+    persisted = await planAndSaveAnalysisStep({
       orgId: input.orgId,
       migrationId: input.migrationId,
       generation: input.generation,
@@ -77,17 +89,7 @@ export async function runMigrationAnalyzeWorkflow(
       gistHeads: gists.gistHeads,
       accounts,
       selection: input.selection,
-      actor,
     })
-
-    if (!persisted.saved) {
-      return { status: "stale" }
-    }
-
-    return {
-      status: "awaiting_review",
-      counts: persisted.counts,
-    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown migration analysis failure"
     await failAnalysisStep({
@@ -98,6 +100,27 @@ export async function runMigrationAnalyzeWorkflow(
       actor,
     })
     return { status: "failed", error: message }
+  }
+
+  if (!persisted.saved) {
+    return { status: "stale" }
+  }
+
+  try {
+    await recordAnalyzedAuditStep({
+      orgId: input.orgId,
+      migrationId: input.migrationId,
+      generation: input.generation,
+      actor,
+      payload: persisted.auditPayload,
+    })
+  } catch (auditError) {
+    console.error("[migration] failed to record migration.analyzed audit event:", auditError)
+  }
+
+  return {
+    status: "awaiting_review",
+    counts: persisted.counts,
   }
 }
 
@@ -166,8 +189,19 @@ async function planAndSaveAnalysisStep(params: {
     excludedSha256s: string[]
     currentChoice: CurrentChoice
   }
-  actor: AuditActor
-}): Promise<{ saved: false } | { saved: true; counts: Record<string, unknown> }> {
+}): Promise<
+  | { saved: false }
+  | {
+      saved: true
+      counts: Record<string, unknown>
+      auditPayload: {
+        counts: Record<string, unknown>
+        fetchedVersions: number
+        missingVersions: number
+        expiresAt: string
+      }
+    }
+> {
   "use step"
 
   const org = await getOrganizationById(params.orgId)
@@ -209,6 +243,32 @@ async function planAndSaveAnalysisStep(params: {
     return { saved: false }
   }
 
+  return {
+    saved: true,
+    counts,
+    auditPayload: {
+      counts: plan.counts,
+      fetchedVersions: plan.versions.length,
+      missingVersions: plan.missingVersions.length,
+      expiresAt,
+    },
+  }
+}
+
+async function recordAnalyzedAuditStep(params: {
+  orgId: string
+  migrationId: string
+  generation: number
+  actor: AuditActor
+  payload: {
+    counts: Record<string, unknown>
+    fetchedVersions: number
+    missingVersions: number
+    expiresAt: string
+  }
+}) {
+  "use step"
+
   await createAuditEvent({
     eventType: "migration.analyzed",
     orgId: params.orgId,
@@ -218,14 +278,9 @@ async function planAndSaveAnalysisStep(params: {
     payload: {
       migrationId: params.migrationId,
       generation: params.generation,
-      counts: plan.counts,
-      fetchedVersions: plan.versions.length,
-      missingVersions: plan.missingVersions.length,
-      expiresAt,
+      ...params.payload,
     },
   })
-
-  return { saved: true, counts }
 }
 
 async function failAnalysisStep(params: {

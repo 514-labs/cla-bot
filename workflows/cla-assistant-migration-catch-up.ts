@@ -1,5 +1,6 @@
 import { start } from "workflow/api"
 import { getAppBaseUrl } from "@/lib/cla/signing"
+import { trackWorkflowRun } from "@/lib/deferred-writes"
 import {
   ensureMigratedUsers,
   getExistingSignersForOrg,
@@ -7,9 +8,11 @@ import {
   getUserGithubIdsByLogin,
   insertMigratedArchives,
   insertMigratedSignatures,
+  listMigrationVersions,
   type MigratedArchiveInput,
   type MigratedUserInput,
   type MigrationFile,
+  patchMigration,
   transitionMigration,
 } from "@/lib/db/migration-queries"
 import { createAuditEvent, getArchivesByOrg, getOrganizationById } from "@/lib/db/queries"
@@ -48,6 +51,7 @@ export type MigrationCatchUpWorkflowInput = {
   files: MigrationFile[]
   acknowledgedMissingVersions: boolean
   appBaseUrl?: string
+  actor?: AuditActor
 }
 
 type CatchUpNewVersionSummary = {
@@ -64,7 +68,7 @@ type CatchUpSummary = {
   missingVersions: MissingVersion[]
   skippedDueToMissingVersion: string[]
   recheckRunId: string | null
-  completedAt: string
+  completedAt: string | null
 }
 
 export type MigrationCatchUpWorkflowResult =
@@ -85,10 +89,11 @@ export async function runMigrationCatchUpWorkflow(
 ): Promise<MigrationCatchUpWorkflowResult> {
   "use workflow"
 
-  let actor: AuditActor | null = null
+  let actor: AuditActor | null = input.actor ?? null
+  let finalized: { transitioned: boolean; summary: CatchUpSummary }
 
   try {
-    const context = await loadCatchUpContextStep(input.orgId, input.migrationId)
+    const context = await loadCatchUpContextStep(input.orgId, input.migrationId, input.actor)
     if (!context.ok) {
       return { status: "skipped" }
     }
@@ -100,6 +105,7 @@ export async function runMigrationCatchUpWorkflow(
 
     const planned = await planCatchUpStep({
       orgId: input.orgId,
+      migrationId: input.migrationId,
       rows,
       versions: gists.versions,
       gistHeads: gists.gistHeads,
@@ -115,7 +121,7 @@ export async function runMigrationCatchUpWorkflow(
         missingVersions: planned.missingVersions,
         skippedDueToMissingVersion: planned.skippedDueToMissingVersion,
         recheckRunId: null,
-        completedAt: planned.nowIso,
+        completedAt: null,
       }
       await recordCatchUpNeedsAckStep({
         orgId: input.orgId,
@@ -144,7 +150,7 @@ export async function runMigrationCatchUpWorkflow(
       })
     }
 
-    const summary = await finalizeCatchUpStep({
+    finalized = await finalizeCatchUpStep({
       orgId: input.orgId,
       migrationId: input.migrationId,
       importedSignatures,
@@ -152,26 +158,66 @@ export async function runMigrationCatchUpWorkflow(
       missingVersions: planned.missingVersions,
       skippedDueToMissingVersion: planned.skippedDueToMissingVersion,
       completedAt: planned.nowIso,
-      appBaseUrl: input.appBaseUrl,
-      actor,
     })
-
-    return { status: "completed", summary }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown migration catch-up failure"
-    await failCatchUpStep({
+    const failed = await failCatchUpStep({
       orgId: input.orgId,
       migrationId: input.migrationId,
       error: message,
       actor,
     })
+    if (failed.transitioned) {
+      try {
+        await recordCatchUpFailedAuditStep({
+          orgId: input.orgId,
+          migrationId: input.migrationId,
+          error: message,
+          actor: failed.actor,
+        })
+      } catch (auditError) {
+        console.error("[migration] failed to record migration.catch_up_failed audit:", auditError)
+      }
+    }
     return { status: "failed", error: message }
   }
+
+  if (!finalized.transitioned) {
+    return { status: "skipped" }
+  }
+
+  let summary = finalized.summary
+  try {
+    // Audit first; only start PR recheck after both the `imported` transition
+    // and the audit event have succeeded so retries never double-start recheck.
+    await recordCatchUpAuditStep({
+      orgId: input.orgId,
+      migrationId: input.migrationId,
+      summary,
+      actor,
+    })
+
+    const recheckRunId = await startCatchUpRecheckStep({
+      orgId: input.orgId,
+      migrationId: input.migrationId,
+      summary,
+      appBaseUrl: input.appBaseUrl,
+      actor,
+    })
+    if (recheckRunId) {
+      summary = { ...summary, recheckRunId }
+    }
+  } catch (postCommitError) {
+    console.error("[migration] post-commit catch-up audit/recheck error:", postCommitError)
+  }
+
+  return { status: "completed", summary }
 }
 
 async function loadCatchUpContextStep(
   orgId: string,
-  migrationId: string
+  migrationId: string,
+  inputActor?: AuditActor
 ): Promise<{ ok: false } | { ok: true; token: string; actor: AuditActor }> {
   "use step"
 
@@ -183,7 +229,7 @@ async function loadCatchUpContextStep(
     return { ok: false }
   }
 
-  const actor = await loadAuditActor(migration.createdByUserId)
+  const actor = inputActor ?? (await loadAuditActor(migration.createdByUserId))
   const token = await getMigrationGitHubToken(migration.createdByUserId)
   if (!token) {
     throw new Error("Your GitHub session needs to be refreshed before running catch-up.")
@@ -218,6 +264,7 @@ async function resolveCatchUpAccountsStep(
 
 async function planCatchUpStep(params: {
   orgId: string
+  migrationId: string
   rows: ClaAssistantSignatureRow[]
   versions: Array<[GistVersionKey, FetchedGistVersion]>
   gistHeads: FetchedGistVersion[]
@@ -241,11 +288,13 @@ async function planCatchUpStep(params: {
   }
 
   const uniqueLogins = [...new Set(params.rows.map((row) => row.userName.trim().toLowerCase()))]
-  const [existingSigners, existingUserIdsByLogin, existingArchives] = await Promise.all([
-    getExistingSignersForOrg(params.orgId),
-    getUserGithubIdsByLogin(uniqueLogins),
-    getArchivesByOrg(params.orgId),
-  ])
+  const [existingSigners, existingUserIdsByLogin, existingArchives, initialVersions] =
+    await Promise.all([
+      getExistingSignersForOrg(params.orgId),
+      getUserGithubIdsByLogin(uniqueLogins),
+      getArchivesByOrg(params.orgId),
+      listMigrationVersions(params.migrationId),
+    ])
 
   const plan = planMigration({
     orgSlug: org.githubOrgSlug,
@@ -279,7 +328,24 @@ async function planCatchUpStep(params: {
     }
   }
 
-  const existingArchiveShas = new Set(existingArchives.map((archive) => archive.sha256))
+  // Versions that already existed before catch-up: any CLA Bot archive from
+  // before this migration, plus versions that were part of the initial import.
+  // Archives written by an earlier failed catch-up attempt (same migrationId,
+  // not in initialVersions) are excluded here so retries still report them.
+  const initialVersionShas = new Set(
+    initialVersions
+      .map((version) => version.sha256)
+      .filter((sha): sha is string => typeof sha === "string" && sha.length > 0)
+  )
+  const preCatchUpArchiveShas = new Set(
+    existingArchives
+      .filter(
+        (archive) =>
+          archive.migrationId !== params.migrationId || initialVersionShas.has(archive.sha256)
+      )
+      .map((archive) => archive.sha256)
+  )
+
   const archivesToInsert: MigratedArchiveInput[] = plan.versions.map((version) => ({
     sha256: version.sha256,
     claText: version.text,
@@ -294,10 +360,20 @@ async function planCatchUpStep(params: {
 
   for (const person of plan.people) {
     if (person.result === "skipped" || !person.account) continue
+    const { githubUserId, login, name, avatarUrl } = person.account
+
+    // Track every non-skipped signer per version (even if an earlier partial
+    // catch-up attempt already wrote their row) so retries still surface
+    // outdated signers on newly archived versions.
+    for (const signature of person.signatures) {
+      const set = signersByVersionSha.get(signature.sha256) ?? new Set<string>()
+      set.add(login)
+      signersByVersionSha.set(signature.sha256, set)
+    }
+
     const newSigs = person.signatures.filter((signature) => !signature.alreadyInClaBot)
     if (newSigs.length === 0) continue
 
-    const { githubUserId, login, name, avatarUrl } = person.account
     if (!usersByGithubId.has(githubUserId)) {
       usersByGithubId.set(githubUserId, { githubUserId, login, name, avatarUrl })
     }
@@ -317,14 +393,11 @@ async function planCatchUpStep(params: {
           customFields: signature.customFields,
         },
       })
-      const set = signersByVersionSha.get(signature.sha256) ?? new Set<string>()
-      set.add(login)
-      signersByVersionSha.set(signature.sha256, set)
     }
   }
 
   const newVersions: CatchUpNewVersionSummary[] = plan.versions
-    .filter((version) => !existingArchiveShas.has(version.sha256))
+    .filter((version) => !preCatchUpArchiveShas.has(version.sha256))
     .map((version) => ({
       sha256: version.sha256,
       sources: version.sources,
@@ -412,29 +485,8 @@ async function finalizeCatchUpStep(params: {
   missingVersions: MissingVersion[]
   skippedDueToMissingVersion: string[]
   completedAt: string
-  appBaseUrl?: string
-  actor: AuditActor
-}): Promise<CatchUpSummary> {
+}): Promise<{ transitioned: boolean; summary: CatchUpSummary }> {
   "use step"
-
-  const [freshOrg, migration] = await Promise.all([
-    getOrganizationById(params.orgId),
-    getMigrationForOrg(params.orgId, params.migrationId),
-  ])
-
-  let recheckRunId: string | null = null
-  if (freshOrg?.isActive) {
-    const run = await start(runClaRecheckWorkflow, [
-      {
-        orgSlug: freshOrg.githubOrgSlug,
-        orgId: freshOrg.id,
-        claSha256: freshOrg.claTextSha256,
-        appBaseUrl: params.appBaseUrl ?? getAppBaseUrl(),
-        actor: params.actor,
-      },
-    ])
-    recheckRunId = run.runId
-  }
 
   const summary: CatchUpSummary = {
     status: "completed",
@@ -442,7 +494,7 @@ async function finalizeCatchUpStep(params: {
     newVersions: params.newVersions,
     missingVersions: params.missingVersions,
     skippedDueToMissingVersion: params.skippedDueToMissingVersion,
-    recheckRunId,
+    recheckRunId: null,
     completedAt: params.completedAt,
   }
 
@@ -454,30 +506,75 @@ async function finalizeCatchUpStep(params: {
     patch: {
       catchUpSummary: summary as unknown as Record<string, unknown>,
       catchUpError: null,
-      ...(recheckRunId && !migration?.activationRecheckRunId
-        ? { activationRecheckRunId: recheckRunId }
-        : {}),
     },
   })
 
-  if (transitioned) {
-    await createAuditEvent({
-      eventType: "migration.caught_up",
-      orgId: params.orgId,
-      userId: params.actor.userId,
-      actorGithubId: params.actor.githubId,
-      actorGithubUsername: params.actor.githubUsername,
-      payload: {
-        migrationId: params.migrationId,
-        importedSignatures: params.importedSignatures,
-        newVersionCount: params.newVersions.length,
-        missingVersionCount: params.missingVersions.length,
-        recheckRunId,
-      },
-    })
+  return { transitioned: Boolean(transitioned), summary }
+}
+
+async function recordCatchUpAuditStep(params: {
+  orgId: string
+  migrationId: string
+  summary: CatchUpSummary
+  actor: AuditActor
+}) {
+  "use step"
+
+  await createAuditEvent({
+    eventType: "migration.caught_up",
+    orgId: params.orgId,
+    userId: params.actor.userId,
+    actorGithubId: params.actor.githubId,
+    actorGithubUsername: params.actor.githubUsername,
+    payload: {
+      migrationId: params.migrationId,
+      importedSignatures: params.summary.importedSignatures,
+      newVersionCount: params.summary.newVersions.length,
+      missingVersionCount: params.summary.missingVersions.length,
+    },
+  })
+}
+
+async function startCatchUpRecheckStep(params: {
+  orgId: string
+  migrationId: string
+  summary: CatchUpSummary
+  appBaseUrl?: string
+  actor: AuditActor
+}): Promise<string | null> {
+  "use step"
+
+  const [freshOrg, migration] = await Promise.all([
+    getOrganizationById(params.orgId),
+    getMigrationForOrg(params.orgId, params.migrationId),
+  ])
+  if (!freshOrg?.isActive || !migration || migration.status !== "imported") {
+    return null
   }
 
-  return summary
+  const run = await start(runClaRecheckWorkflow, [
+    {
+      orgSlug: freshOrg.githubOrgSlug,
+      orgId: freshOrg.id,
+      claSha256: freshOrg.claTextSha256,
+      appBaseUrl: params.appBaseUrl ?? getAppBaseUrl(),
+      actor: params.actor,
+    },
+  ])
+  trackWorkflowRun(run)
+
+  const updatedSummary: CatchUpSummary = { ...params.summary, recheckRunId: run.runId }
+  await patchMigration({
+    orgId: params.orgId,
+    migrationId: params.migrationId,
+    whileStatus: ["imported"],
+    patch: {
+      catchUpSummary: updatedSummary as unknown as Record<string, unknown>,
+      ...(migration.activationRecheckRunId ? {} : { activationRecheckRunId: run.runId }),
+    },
+  })
+
+  return run.runId
 }
 
 async function failCatchUpStep(params: {
@@ -485,7 +582,7 @@ async function failCatchUpStep(params: {
   migrationId: string
   error: string
   actor: AuditActor | null
-}) {
+}): Promise<{ transitioned: false } | { transitioned: true; actor: AuditActor }> {
   "use step"
 
   const updated = await transitionMigration({
@@ -496,15 +593,27 @@ async function failCatchUpStep(params: {
     patch: { catchUpError: params.error },
   })
 
-  if (!updated) return
+  if (!updated) return { transitioned: false }
 
   const actor = params.actor ?? (await loadAuditActor(updated.createdByUserId))
+  return { transitioned: true, actor }
+}
+failCatchUpStep.maxRetries = 5
+
+async function recordCatchUpFailedAuditStep(params: {
+  orgId: string
+  migrationId: string
+  error: string
+  actor: AuditActor
+}) {
+  "use step"
+
   await createAuditEvent({
     eventType: "migration.catch_up_failed",
     orgId: params.orgId,
-    userId: actor.userId,
-    actorGithubId: actor.githubId,
-    actorGithubUsername: actor.githubUsername,
+    userId: params.actor.userId,
+    actorGithubId: params.actor.githubId,
+    actorGithubUsername: params.actor.githubUsername,
     payload: {
       migrationId: params.migrationId,
       error: params.error,
