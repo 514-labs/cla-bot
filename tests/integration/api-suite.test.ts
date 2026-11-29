@@ -389,6 +389,257 @@ test("GET /api/orgs/nonexistent returns 404", async (baseUrl) => {
 })
 
 // ==========================================
+// 3b. SIGNERS PAGINATION TESTS
+// ==========================================
+
+async function seedManySignersForPagination(currentSha: string) {
+  const outdatedCla = "# Historical CLA for Pagination Tests"
+  const outdatedSha = sha256Hex(outdatedCla)
+
+  await sql`
+    INSERT INTO cla_archives (id, org_id, sha256, cla_text, created_at)
+    VALUES ('archive_old_page', 'org_1', ${outdatedSha}, ${outdatedCla}, '2024-01-01T00:00:00.000Z')
+    ON CONFLICT (org_id, sha256) DO NOTHING
+  `
+
+  // Add 52 new current signers (on top of 3 seeded = 55 current total),
+  // with timestamps newer than all outdated signers.
+  for (let i = 1; i <= 52; i += 1) {
+    const pad = String(i).padStart(3, "0")
+    const userId = `user_cur_${pad}`
+    const githubId = String(5000 + i)
+    const login = `current-signer-${pad}`
+    const signedAt = new Date(Date.UTC(2026, 4, 1, 0, i, 0)).toISOString()
+
+    await sql`
+      INSERT INTO users (id, github_id, github_username, email, email_verified, email_source, avatar_url, name, role)
+      VALUES (${userId}, ${githubId}, ${login}, ${`${login}@example.com`}, true, 'primary_verified', 'https://avatars.githubusercontent.com/u/1', ${`Current Signer ${pad}`}, 'contributor')
+    `
+    await sql`
+      INSERT INTO cla_signatures (
+        id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+        assented, signed_at, github_user_id_at_signature, github_username,
+        email_at_signature, email_verified_at_signature, email_source,
+        session_jti, name, avatar_url
+      ) VALUES (
+        ${`sig_cur_${pad}`}, 'org_1', ${userId}, ${currentSha}, ${currentSha}, 'v1',
+        true, ${signedAt}, ${githubId}, ${login},
+        ${`${login}@example.com`}, true, 'primary_verified',
+        ${`session_cur_${pad}`}, ${`Current Signer ${pad}`}, 'https://avatars.githubusercontent.com/u/1'
+      )
+    `
+  }
+
+  // Give user_cur_001 an extra newer outdated signature to verify current-sha
+  // preference and DISTINCT user counting across pagination.
+  await sql`
+    INSERT INTO cla_signatures (
+      id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+      assented, signed_at, github_user_id_at_signature, github_username,
+      email_at_signature, email_verified_at_signature, email_source,
+      session_jti, name, avatar_url
+    ) VALUES (
+      'sig_cur_001_old', 'org_1', 'user_cur_001', ${outdatedSha}, ${outdatedSha}, 'v1',
+      true, '2026-06-15T00:00:00.000Z', '5001', 'current-signer-001',
+      'current-signer-001@example.com', true, 'primary_verified',
+      'session_cur_001_old', 'Current Signer 001', 'https://avatars.githubusercontent.com/u/1'
+    )
+  `
+
+  // Add 7 outdated-only signers with older timestamps so they would be pushed
+  // past page 1 of an unfiltered list.
+  for (let i = 1; i <= 7; i += 1) {
+    const pad = String(i).padStart(3, "0")
+    const userId = `user_old_${pad}`
+    const githubId = String(6000 + i)
+    const login = `outdated-signer-${pad}`
+    const signedAt = new Date(Date.UTC(2024, 5, 1, 0, i, 0)).toISOString()
+
+    await sql`
+      INSERT INTO users (id, github_id, github_username, email, email_verified, email_source, avatar_url, name, role)
+      VALUES (${userId}, ${githubId}, ${login}, ${`${login}@example.com`}, true, 'primary_verified', 'https://avatars.githubusercontent.com/u/2', ${`Outdated Signer ${pad}`}, 'contributor')
+    `
+    await sql`
+      INSERT INTO cla_signatures (
+        id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version,
+        assented, signed_at, github_user_id_at_signature, github_username,
+        email_at_signature, email_verified_at_signature, email_source,
+        session_jti, name, avatar_url
+      ) VALUES (
+        ${`sig_old_${pad}`}, 'org_1', ${userId}, ${outdatedSha}, ${outdatedSha}, 'v1',
+        true, ${signedAt}, ${githubId}, ${login},
+        ${`${login}@example.com`}, true, 'primary_verified',
+        ${`session_old_${pad}`}, ${`Outdated Signer ${pad}`}, 'https://avatars.githubusercontent.com/u/2'
+      )
+    `
+  }
+
+  return { outdatedSha }
+}
+
+test("3b: GET /api/orgs/[orgSlug] paginates >50 signers with exact counts and page 2 contents", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const before = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+  const currentSha = before.currentClaSha256 as string
+  await seedManySignersForPagination(currentSha)
+
+  const page1Res = await fetch(`${baseUrl}/api/orgs/fiveonefour`)
+  assertEqual(page1Res.status, 200, "page 1 status")
+  const page1 = await page1Res.json()
+  assertEqual(page1.signerCounts.total, 62, "exact total distinct signers")
+  assertEqual(page1.signerCounts.current, 55, "exact current signers count")
+  assertEqual(page1.signerCounts.outdated, 7, "exact outdated signers count")
+  assertEqual(page1.signers.length, 50, "default page size returns 50 rows on page 1")
+  assertEqual(page1.signersPagination.status, "all", "default status is all")
+  assertEqual(page1.signersPagination.page, 1, "page 1")
+  assertEqual(page1.signersPagination.pageSize, 50, "default pageSize is 50")
+  assertEqual(page1.signersPagination.total, 62, "pagination total")
+  assertEqual(page1.signersPagination.totalPages, 2, "totalPages")
+  assertEqual(page1.signersPagination.hasPrevPage, false, "page 1 has no prev")
+  assertEqual(page1.signersPagination.hasNextPage, true, "page 1 has next")
+
+  const page2Res = await fetch(`${baseUrl}/api/orgs/fiveonefour?page=2`)
+  assertEqual(page2Res.status, 200, "page 2 status")
+  const page2 = await page2Res.json()
+  assertEqual(page2.signers.length, 12, "page 2 returns remaining 12 signers")
+  assertEqual(page2.signersPagination.page, 2, "page 2")
+  assertEqual(page2.signersPagination.hasPrevPage, true, "page 2 has prev")
+  assertEqual(page2.signersPagination.hasNextPage, false, "page 2 has no next")
+
+  const combined = [...page1.signers, ...page2.signers] as Array<{
+    userId: string
+    signedAt: string
+  }>
+  const uniqueIds = new Set(combined.map((row) => row.userId))
+  assertEqual(uniqueIds.size, 62, "page 1 + page 2 cover all 62 unique signers without overlap")
+  for (let i = 1; i < combined.length; i += 1) {
+    assert(
+      combined[i - 1].signedAt >= combined[i].signedAt,
+      `signers sorted newest first at index ${i}`
+    )
+  }
+})
+
+test("3b: status=current and status=outdated page independently so outdated signers are never hidden", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const before = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+  const currentSha = before.currentClaSha256 as string
+  const { outdatedSha } = await seedManySignersForPagination(currentSha)
+
+  // Current signers page 1 + 2 = 55 rows, all on currentSha.
+  const cur1 = await fetch(`${baseUrl}/api/orgs/fiveonefour?status=current&page=1`).then((r) =>
+    r.json()
+  )
+  const cur2 = await fetch(`${baseUrl}/api/orgs/fiveonefour?status=current&page=2`).then((r) =>
+    r.json()
+  )
+  assertEqual(cur1.signers.length, 50, "current page 1 has 50 rows")
+  assertEqual(cur1.signersPagination.total, 55, "current total")
+  assertEqual(cur1.signersPagination.totalPages, 2, "current totalPages")
+  assertEqual(cur2.signers.length, 5, "current page 2 has 5 rows")
+  const allCurrent = [...cur1.signers, ...cur2.signers] as Array<{
+    userId: string
+    claSha256: string
+  }>
+  assertEqual(new Set(allCurrent.map((r) => r.userId)).size, 55, "all 55 current users covered")
+  assert(
+    allCurrent.every((r) => r.claSha256 === currentSha),
+    "every current row matches currentSha"
+  )
+  assert(
+    allCurrent.some((r) => r.userId === "user_cur_001"),
+    "dual-signed user stays in current group"
+  )
+
+  // Outdated signers appear immediately on page 1 despite 55 newer current signers.
+  const out1 = await fetch(`${baseUrl}/api/orgs/fiveonefour?status=outdated&page=1`).then((r) =>
+    r.json()
+  )
+  assertEqual(out1.signers.length, 7, "outdated page 1 returns all 7 outdated signers")
+  assertEqual(out1.signersPagination.status, "outdated", "status is outdated")
+  assertEqual(out1.signersPagination.total, 7, "outdated total is 7")
+  assertEqual(out1.signersPagination.totalPages, 1, "outdated fits on 1 page")
+  assert(
+    (out1.signers as Array<{ claSha256: string }>).every((r) => r.claSha256 === outdatedSha),
+    "every outdated row has outdatedSha"
+  )
+  assert(
+    !(out1.signers as Array<{ userId: string }>).some((r) => r.userId === "user_cur_001"),
+    "dual-signed user is excluded from outdated group"
+  )
+
+  // Smaller pageSize pages outdated rows cleanly.
+  const outSmall2 = await fetch(
+    `${baseUrl}/api/orgs/fiveonefour?status=outdated&pageSize=3&page=2`
+  ).then((r) => r.json())
+  assertEqual(outSmall2.signers.length, 3, "outdated page 2 with pageSize=3 has 3 rows")
+  assertEqual(outSmall2.signersPagination.totalPages, 3, "7 rows / 3 = 3 pages")
+  assertEqual(outSmall2.signersPagination.hasPrevPage, true, "hasPrevPage")
+  assertEqual(outSmall2.signersPagination.hasNextPage, true, "hasNextPage")
+})
+
+test("3b: GET /api/orgs/[orgSlug] clamps out-of-range page/pageSize and rejects invalid params with 400", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const before = await fetch(`${baseUrl}/api/orgs/fiveonefour`).then((r) => r.json())
+  await seedManySignersForPagination(before.currentClaSha256 as string)
+
+  // Out-of-range page clamps to last page.
+  const clampedPageRes = await fetch(`${baseUrl}/api/orgs/fiveonefour?page=999`)
+  assertEqual(clampedPageRes.status, 200, "clamped page status")
+  const clampedPage = await clampedPageRes.json()
+  assertEqual(clampedPage.signersPagination.page, 2, "page clamped to totalPages=2")
+  assertEqual(clampedPage.signers.length, 12, "returns last page rows")
+
+  // Oversized pageSize clamps to 100.
+  const clampedSizeRes = await fetch(`${baseUrl}/api/orgs/fiveonefour?pageSize=500`)
+  assertEqual(clampedSizeRes.status, 200, "clamped pageSize status")
+  const clampedSize = await clampedSizeRes.json()
+  assertEqual(clampedSize.signersPagination.pageSize, 100, "pageSize clamped to 100")
+  assertEqual(clampedSize.signers.length, 62, "returns all 62 signers within clamped pageSize")
+  assertEqual(clampedSize.signersPagination.totalPages, 1, "totalPages is 1")
+
+  // Invalid query params return 400.
+  for (const query of [
+    "page=0",
+    "page=-1",
+    "page=abc",
+    "page=",
+    "pageSize=0",
+    "pageSize=-5",
+    "pageSize=xyz",
+    "pageSize=",
+    "status=unknown",
+    "status=",
+  ]) {
+    const res = await fetch(`${baseUrl}/api/orgs/fiveonefour?${query}`)
+    assertEqual(res.status, 400, `invalid query ?${query} returns 400`)
+  }
+})
+
+test("3b: org with no CLA configured reports all signers as outdated and empty current page", async (baseUrl) => {
+  await resetDb(baseUrl)
+  await sql`
+    UPDATE organizations
+    SET cla_text = '', cla_text_sha256 = NULL
+    WHERE github_org_slug = 'fiveonefour'
+  `
+
+  const curRes = await fetch(`${baseUrl}/api/orgs/fiveonefour?status=current`)
+  assertEqual(curRes.status, 200, "current page status")
+  const cur = await curRes.json()
+  assertEqual(cur.signerCounts.total, 3, "total signers")
+  assertEqual(cur.signerCounts.current, 0, "zero current signers when no CLA configured")
+  assertEqual(cur.signerCounts.outdated, 3, "all signers outdated when no CLA configured")
+  assertEqual(cur.signers.length, 0, "current page is empty")
+  assertEqual(cur.signersPagination.totalPages, 1, "empty totalPages is 1")
+
+  const outRes = await fetch(`${baseUrl}/api/orgs/fiveonefour?status=outdated`)
+  assertEqual(outRes.status, 200, "outdated page status")
+  const out = await outRes.json()
+  assertEqual(out.signers.length, 3, "outdated page returns all 3 signers")
+})
+
+// ==========================================
 // 4. CLA EDITING & VERSIONING TESTS
 // ==========================================
 

@@ -17,8 +17,8 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 
 ## PR 1: Signers tab pagination
 
-- [ ] Server-side paging for signers in `app/admin/[orgSlug]/page.tsx` and `app/api/orgs/[orgSlug]/route.ts`; counts still exact. Keep Current/Outdated grouping.
-- [ ] E2E: page size respected, next page loads, counts in header and tabs unchanged.
+- [x] Server-side paging for signers in `app/admin/[orgSlug]/page.tsx` and `app/api/orgs/[orgSlug]/route.ts`; counts still exact. Keep Current/Outdated grouping.
+- [x] E2E: page size respected, next page loads, counts in header and tabs unchanged.
 
 ## PR 2: data model and pure logic
 
@@ -71,6 +71,10 @@ Plan: `planning/cla-assistant-migration-plan.md`. Check items off as they land. 
 - [ ] `docs/admin/migrate-from-cla-assistant.md` (incl. revoked rule, recycled usernames, go-live order); FAQ; SPEC page row, behavior, scenarios.
 - [ ] `docs/operator/deploy-on-my-infrastructure.md`: Blob store requirement.
 - [ ] Reply on #119 once shipped.
+
+## Follow-ups
+
+- [ ] Flaky integration test "Webhook: DB statements for a PR check stay within budget": about 1 run in 3 locally, an extra `audit_events` insert from an earlier test lands in the counting window even though `reset` settles tracked deferred writes. Find the untracked write.
 
 ## Human-run
 

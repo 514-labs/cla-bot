@@ -1,5 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test"
+import postgres from "postgres"
 import { resetTestDatabase } from "@/tests/utils/db-reset"
+import { requireTestDatabaseUrl } from "@/tests/utils/test-database-url"
 import { getSessionToken, clearSessionCookieCache } from "@/tests/utils/session"
 import type { TestRole } from "@/tests/utils/fixtures"
 
@@ -134,4 +136,59 @@ test("admin org tabs fit a phone screen as icons", async ({ page, baseURL, conte
     await expect(page).toHaveURL(/tab=bypass/, { timeout: 1_000 })
   }).toPass({ timeout: 15_000 })
   await expect(bypassTab).toHaveAttribute("aria-current", "page")
+})
+
+test("admin can page through a long signer list", async ({ page, baseURL, context }) => {
+  expect(baseURL).toBeTruthy()
+  const sql = postgres(requireTestDatabaseUrl())
+  const extraSigners = 60
+  try {
+    const [org] = await sql`SELECT cla_text_sha256 FROM organizations WHERE id = 'org_2'`
+    const sha = org.cla_text_sha256 as string
+    for (let index = 0; index < extraSigners; index += 1) {
+      const suffix = String(index).padStart(2, "0")
+      const userId = `user_page_${suffix}`
+      const login = `pager-${suffix}`
+      await sql`
+        INSERT INTO users (id, github_id, github_username, avatar_url, name, role)
+        VALUES (${userId}, ${`90${suffix}`}, ${login}, '', ${`Pager ${suffix}`}, 'contributor')
+      `
+      await sql`
+        INSERT INTO cla_signatures (
+          id, org_id, user_id, cla_sha256, accepted_sha256, consent_text_version, assented,
+          signed_at, github_user_id_at_signature, github_username, email_at_signature,
+          session_jti, name, avatar_url
+        ) VALUES (
+          ${`sig_page_${suffix}`}, 'org_2', ${userId}, ${sha}, ${sha}, 'v1', true,
+          ${`2026-01-01T00:${suffix}:00.000Z`}, ${`90${suffix}`}, ${login}, '',
+          ${`page-session-${suffix}`}, ${`Pager ${suffix}`}, ''
+        )
+      `
+    }
+
+    await signInBrowser("admin", baseURL as string, context)
+    await gotoStable(page, "/admin/moose-stack?tab=signers")
+    await expect(page.getByTestId("signers-list")).toBeVisible()
+
+    const total = extraSigners + 1
+    await expect(page.getByRole("button", { name: `Signers (${total})` })).toBeVisible()
+    await expect(page.getByTestId("signer-row")).toHaveCount(50)
+    const pager = page.getByTestId("signers-current-pagination")
+    await expect(pager).toContainText(`1–50 of ${total}`)
+    await expect(page.getByTestId("signers-outdated-pagination")).toHaveCount(0)
+
+    await expect(async () => {
+      await pager.getByRole("link", { name: "Next" }).click()
+      await expect(page).toHaveURL(/currentPage=2/, { timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await expect(page.getByTestId("signer-row")).toHaveCount(total - 50)
+    await expect(pager).toContainText(`51–${total} of ${total}`)
+    await expect(page.getByRole("button", { name: `Signers (${total})` })).toBeVisible()
+    await expect(page.getByTestId("signer-count")).toHaveText(String(total))
+    await expect(page.getByTestId("current-signer-count")).toHaveText(String(total))
+  } finally {
+    await sql`DELETE FROM cla_signatures WHERE id LIKE 'sig_page_%'`
+    await sql`DELETE FROM users WHERE id LIKE 'user_page_%'`
+    await sql.end()
+  }
 })
