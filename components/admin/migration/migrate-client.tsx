@@ -426,12 +426,12 @@ function PreparePanel({
       </p>
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3">
         <div>
-          <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
             CLA Bot enforcement
             <Badge variant="outline" className="border-primary/30 text-primary">
               {isActive ? "On" : "Paused"}
             </Badge>
-          </p>
+          </div>
           <p className="text-xs text-muted-foreground">
             While paused, CLA Bot passes its check on every pull request and posts no comments.
           </p>
@@ -736,7 +736,7 @@ function AgreementsPanel({
 
       <div className="rounded-lg border">
         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-4 border-b px-4 py-2.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          <span className="sr-only">Include</span>
+          <span className="w-4" aria-hidden="true" />
           <span>Agreement version</span>
           <span>Signatures</span>
         </div>
@@ -817,6 +817,7 @@ function AgreementsPanel({
           <label className="flex gap-3 rounded-lg border px-4 py-3 text-sm">
             <input
               type="radio"
+              className="mt-0.5 h-4 w-4 accent-[hsl(163_69%_47%)]"
               name="current-choice"
               checked={choice === "latest_migrated"}
               onChange={() =>
@@ -836,6 +837,7 @@ function AgreementsPanel({
           <label className="flex gap-3 rounded-lg border px-4 py-3 text-sm">
             <input
               type="radio"
+              className="mt-0.5 h-4 w-4 accent-[hsl(163_69%_47%)]"
               name="current-choice"
               checked={choice === "keep_current"}
               onChange={() =>
@@ -1008,6 +1010,7 @@ function PeoplePanel({
       <label className="flex gap-3 rounded-lg bg-secondary px-4 py-3 text-sm">
         <input
           type="checkbox"
+          className="mt-0.5 h-4 w-4 shrink-0 accent-[hsl(163_69%_47%)]"
           checked={confirmed}
           onChange={(event) => setConfirmed(event.target.checked)}
           data-testid="migration-confirm-checkbox"
@@ -1134,6 +1137,7 @@ function GoLivePanel({
   const checklist = migration.checklist
   const canTick = isActive && recheckDone
   const counts = migration.counts
+  const importedPeople = (counts.current ?? 0) + (counts.mustSignAgain ?? 0)
 
   return (
     <div className="space-y-6" data-testid="migration-go-live">
@@ -1141,7 +1145,7 @@ function GoLivePanel({
         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
         <div>
           <p className="font-medium">
-            Imported {(counts.current ?? 0) + (counts.mustSignAgain ?? 0)} people
+            Imported {importedPeople} {importedPeople === 1 ? "person" : "people"}
           </p>
           <p className="text-xs text-muted-foreground">
             {counts.newCurrentSha256 ? (

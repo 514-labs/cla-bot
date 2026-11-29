@@ -25,6 +25,7 @@ function loadEnvFile(path: string) {
     ) {
       value = value.slice(1, -1)
     }
+    if (key === "VERCEL_URL" && value === "") continue
     process.env[key] = value
   }
 }
@@ -67,7 +68,7 @@ export default defineConfig({
   },
   webServer: SHOULD_START_WEB_SERVER
     ? {
-        command: `SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} pnpm dev --hostname ${HOST} --port ${PORT}`,
+        command: `SESSION_SECRET=${SHELL_SAFE_SESSION_SECRET} ENABLE_TEST_SUPPORT=true USE_REAL_GITHUB_APP=false SEED_DATABASE=false PORT=${PORT} WORKFLOW_TARGET_WORLD=local WORKFLOW_LOCAL_DATA_DIR=.next/workflow-data WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS=false pnpm dev --hostname ${HOST} --port ${PORT}`,
         url: `${BASE_URL}/api/auth/session`,
         timeout: 90_000,
         reuseExistingServer: REUSE_EXISTING_SERVER,
