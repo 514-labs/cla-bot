@@ -13,7 +13,7 @@
  */
 
 import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm"
-import { resolvePaginationBounds } from "@/lib/admin/signers-pagination"
+import { resolvePaginationBounds } from "@/lib/pagination"
 import { ensureDbReady, resetDb } from "./index"
 import {
   auditEvents,

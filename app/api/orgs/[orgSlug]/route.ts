@@ -3,7 +3,7 @@ import {
   SIGNERS_DEFAULT_PAGE_SIZE,
   parseSignerStatusFilter,
   parseStrictPositiveInt,
-} from "@/lib/admin/signers-pagination"
+} from "@/lib/pagination"
 import {
   getAllSignersPage,
   getArchivesByOrg,

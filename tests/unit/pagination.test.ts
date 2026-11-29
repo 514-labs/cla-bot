@@ -6,7 +6,7 @@ import {
   parseSignerStatusFilter,
   parseStrictPositiveInt,
   resolvePaginationBounds,
-} from "@/lib/admin/signers-pagination"
+} from "@/lib/pagination"
 
 describe("parseStrictPositiveInt", () => {
   it("accepts canonical positive integers", () => {
