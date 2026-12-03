@@ -35,7 +35,7 @@
     "@radix-ui/react-slot": "1.2.4",
     "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.9.0",
-    "@vercel/toolbar": "^0.2.6",
+    "@vercel/toolbar": "^0.2.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.2",
