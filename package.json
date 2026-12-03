@@ -63,7 +63,7 @@
     "embedded-postgres": "18.3.0-beta.17",
     "jiti": "^2.7.0",
     "knip": "6.34.0",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
     "typescript": "7.0.2",
     "vitest": "4.1.11"
