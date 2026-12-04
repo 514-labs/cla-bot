@@ -507,6 +507,21 @@ export class MockGitHubClient implements GitHubClient {
     }
   }
 
+  async listOpenPullRequestsForCommit(
+    owner: string,
+    repo: string,
+    sha: string
+  ): Promise<PullRequestRef[]> {
+    return pullRequests
+      .filter((pr) => pr.owner === owner && pr.repo === repo && pr.headSha === sha)
+      .map((pr) => ({
+        number: pr.number,
+        headSha: pr.headSha,
+        authorLogin: pr.authorLogin,
+        authorId: pr.authorId,
+      }))
+  }
+
   async listOpenPullRequestsByAuthor(
     owner: string,
     repo: string,

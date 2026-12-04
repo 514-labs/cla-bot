@@ -38,6 +38,7 @@ Use Drizzle migrations in `drizzle/`. Do not apply ad hoc manual schema edits ou
 - Verify webhook deliveries reach `/api/webhook/github`.
 - Verify OAuth login and callback complete successfully.
 - Verify CLA checks are created/updated on PR events.
+- Subscribe the GitHub App to the **Check run** event so GitHub's **Re-run** button on the CLA check re-runs it. Without it, `/recheck` and **Re-run all checks** still work.
 - Monitor logs for webhook signature validation and DB errors.
 
 ## Troubleshooting quick table

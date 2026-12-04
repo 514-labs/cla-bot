@@ -118,18 +118,38 @@ type MergeGroupPayload = {
   }
 }
 
+type CheckPullRequestRef = { number?: number }
+
 type CheckSuitePayload = {
   action?: string
   installation?: { id?: number }
   check_suite?: {
     head_sha?: string
     head_branch?: string | null
+    pull_requests?: CheckPullRequestRef[]
   }
   repository?: {
     name?: string
-    owner?: { login?: string }
+    owner?: { login?: string; id?: number }
   }
 }
+
+type CheckRunPayload = {
+  action?: string
+  installation?: { id?: number }
+  check_run?: {
+    name?: string
+    head_sha?: string
+    pull_requests?: CheckPullRequestRef[]
+    check_suite?: { head_branch?: string | null }
+  }
+  repository?: {
+    name?: string
+    owner?: { login?: string; id?: number }
+  }
+}
+
+const MERGE_QUEUE_BRANCH_PREFIX = "gh-readonly-queue/"
 
 type OrganizationPayload = {
   action?: string
@@ -347,9 +367,44 @@ export async function POST(request: NextRequest) {
     })
   }
 
+  if (event === "check_run") {
+    const crPayload = payload as CheckRunPayload
+    if (crPayload.action !== "rerequested") {
+      return NextResponse.json({
+        message: "Check run action ignored",
+        action: crPayload.action ?? "unknown",
+      })
+    }
+    if (crPayload.check_run?.name !== CHECK_NAME) {
+      return NextResponse.json({ message: "Check run ignored: not the CLA check" })
+    }
+
+    const orgSlug = crPayload.repository?.owner?.login
+    const repoName = crPayload.repository?.name
+    const headSha = crPayload.check_run?.head_sha
+    if (!orgSlug || !repoName || !headSha) {
+      return NextResponse.json(
+        { error: "Missing required check_run payload fields" },
+        { status: 400 }
+      )
+    }
+
+    return handleCheckRerequest({
+      source: "check_run",
+      orgSlug,
+      ownerAccountId: crPayload.repository?.owner?.id,
+      repoName,
+      headSha,
+      headBranch: crPayload.check_run?.check_suite?.head_branch ?? null,
+      pullRequests: crPayload.check_run?.pull_requests ?? [],
+      installationId: crPayload.installation?.id,
+      baseUrl,
+    })
+  }
+
   if (event === "check_suite") {
     const csPayload = payload as CheckSuitePayload
-    if (csPayload.action !== "requested") {
+    if (csPayload.action !== "requested" && csPayload.action !== "rerequested") {
       return NextResponse.json({
         message: "Check suite action ignored",
         action: csPayload.action ?? "unknown",
@@ -357,7 +412,31 @@ export async function POST(request: NextRequest) {
     }
 
     const headBranch = csPayload.check_suite?.head_branch ?? ""
-    if (!headBranch.startsWith("gh-readonly-queue/")) {
+    if (csPayload.action === "rerequested" && !headBranch.startsWith(MERGE_QUEUE_BRANCH_PREFIX)) {
+      const orgSlug = csPayload.repository?.owner?.login
+      const repoName = csPayload.repository?.name
+      const headSha = csPayload.check_suite?.head_sha
+      if (!orgSlug || !repoName || !headSha) {
+        return NextResponse.json(
+          { error: "Missing required check_suite payload fields" },
+          { status: 400 }
+        )
+      }
+
+      return handleCheckRerequest({
+        source: "check_suite",
+        orgSlug,
+        ownerAccountId: csPayload.repository?.owner?.id,
+        repoName,
+        headSha,
+        headBranch,
+        pullRequests: csPayload.check_suite?.pull_requests ?? [],
+        installationId: csPayload.installation?.id,
+        baseUrl,
+      })
+    }
+
+    if (!headBranch.startsWith(MERGE_QUEUE_BRANCH_PREFIX)) {
       return NextResponse.json({ message: "Check suite ignored for non-merge-queue branch" })
     }
 
@@ -508,6 +587,129 @@ export async function POST(request: NextRequest) {
   }
 
   return NextResponse.json({ message: `Ignored event: ${event}` })
+}
+
+/**
+ * GitHub's "Re-run" (check_run.rerequested) and "Re-run all checks"
+ * (check_suite.rerequested) buttons ask the app that owns the check to run it
+ * again. Only users with write access see those buttons, so no extra
+ * authorization is needed: re-run the CLA check for every open pull request
+ * whose head is the re-requested commit, like `/recheck` does.
+ */
+async function handleCheckRerequest(params: {
+  source: "check_run" | "check_suite"
+  orgSlug: string
+  ownerAccountId?: number
+  repoName: string
+  headSha: string
+  headBranch: string | null
+  pullRequests: CheckPullRequestRef[]
+  installationId?: number
+  baseUrl: string
+}) {
+  const { source, orgSlug, repoName, headSha, baseUrl } = params
+
+  const org = await getOrganizationBySlug(orgSlug)
+  const resolvedInstallationId = params.installationId ?? org?.installationId ?? undefined
+  if (!resolvedInstallationId && process.env.NODE_ENV === "production") {
+    return NextResponse.json(
+      { error: `Missing installation ID for organization "${orgSlug}"` },
+      { status: 424 }
+    )
+  }
+
+  let github: GitHubClient
+  try {
+    github = getGitHubClient(resolvedInstallationId)
+  } catch (err) {
+    console.error(`Failed to initialize GitHub client for ${source} re-run:`, err)
+    return NextResponse.json({ error: "GitHub client is not configured" }, { status: 500 })
+  }
+
+  if (params.headBranch?.startsWith(MERGE_QUEUE_BRANCH_PREFIX)) {
+    const check = await postMergeQueueCheck(github, { owner: orgSlug, repo: repoName, headSha })
+    return NextResponse.json({
+      message: `Merge queue check re-run passed for ${orgSlug}/${repoName}.`,
+      check: { id: check.id, status: "success", conclusion: check.conclusion },
+      mergeQueue: true,
+    })
+  }
+
+  if (!org) {
+    return NextResponse.json({ error: `Organization "${orgSlug}" not found` }, { status: 404 })
+  }
+
+  let pullRequests: { number: number; authorLogin: string; authorId?: number; headSha: string }[]
+  try {
+    pullRequests = await resolveRerequestedPullRequests(github, params)
+  } catch (err) {
+    console.error(`Failed to resolve pull requests for ${source} re-run:`, sanitizeForLog(err))
+    return NextResponse.json(
+      { error: "Failed to resolve pull requests for re-run" },
+      { status: 502 }
+    )
+  }
+
+  if (pullRequests.length === 0) {
+    return NextResponse.json({
+      message: `No open pull request found for re-requested ${source}`,
+      headSha,
+    })
+  }
+
+  const results: { prNumber: number; status: number; body: unknown }[] = []
+  for (const pr of pullRequests) {
+    const response = await handlePrCheck({
+      orgSlug,
+      ownerAccountId: params.ownerAccountId,
+      repoName,
+      prNumber: pr.number,
+      prAuthor: pr.authorLogin,
+      prAuthorId: pr.authorId,
+      headSha: pr.headSha,
+      baseUrl,
+      installationId: params.installationId,
+    })
+    if (pullRequests.length === 1) return response
+    results.push({ prNumber: pr.number, status: response.status, body: await response.json() })
+  }
+
+  return NextResponse.json(
+    { message: `Re-ran CLA check on ${results.length} pull requests`, results },
+    { status: Math.max(...results.map((result) => result.status)) }
+  )
+}
+
+async function resolveRerequestedPullRequests(
+  github: GitHubClient,
+  params: {
+    orgSlug: string
+    repoName: string
+    headSha: string
+    pullRequests: CheckPullRequestRef[]
+  }
+) {
+  const numbers = [
+    ...new Set(
+      params.pullRequests
+        .map((pr) => pr.number)
+        .filter((n): n is number => typeof n === "number" && n > 0)
+    ),
+  ]
+
+  // GitHub leaves `pull_requests` empty when the head branch is on a fork, so
+  // fall back to looking up open pull requests by head commit.
+  const refs =
+    numbers.length > 0
+      ? await Promise.all(
+          numbers.map((n) => github.getPullRequest(params.orgSlug, params.repoName, n))
+        )
+      : await github.listOpenPullRequestsForCommit(params.orgSlug, params.repoName, params.headSha)
+
+  return refs.filter(
+    (pr): pr is NonNullable<typeof pr> =>
+      pr !== null && pr.state !== "closed" && pr.authorLogin !== ""
+  )
 }
 
 /**

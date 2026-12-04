@@ -81,6 +81,9 @@ export interface GitHubClient {
   /** Get open or closed pull request metadata by number. */
   getPullRequest(owner: string, repo: string, pullNumber: number): Promise<PullRequestRef | null>
 
+  /** List open pull requests in a repository whose head commit is `sha` (fork PRs included). */
+  listOpenPullRequestsForCommit(owner: string, repo: string, sha: string): Promise<PullRequestRef[]>
+
   /** List open pull requests created by a specific author. */
   listOpenPullRequestsByAuthor(
     owner: string,

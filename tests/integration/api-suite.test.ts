@@ -1850,6 +1850,7 @@ function makePrPayload(opts: {
   repoName: string
   prNumber: number
   installationId?: number
+  headSha?: string
 }) {
   return {
     action: opts.action,
@@ -1862,7 +1863,7 @@ function makePrPayload(opts: {
         login: opts.prAuthor,
         ...(typeof opts.prAuthorId === "number" ? { id: opts.prAuthorId } : {}),
       },
-      head: { sha: `test-sha-${Date.now()}` },
+      head: { sha: opts.headSha ?? `test-sha-${Date.now()}` },
     },
     repository: {
       name: opts.repoName,
@@ -3383,6 +3384,161 @@ test("Webhook: check_suite non-requested action is ignored", async (baseUrl) => 
   )
   assertEqual(res.status, 200, "non-requested action returns 200")
   assert(data.message.includes("ignored"), "non-requested check_suite action is ignored")
+})
+
+// GitHub's "Re-run" button on the CLA check sends check_run.rerequested to the
+// app that owns the check; "Re-run all checks" sends check_suite.rerequested.
+
+function makeCheckRunPayload(opts: {
+  action: string
+  name?: string
+  headSha: string
+  headBranch?: string
+  pullRequests?: { number: number }[]
+}) {
+  return {
+    action: opts.action,
+    check_run: {
+      name: opts.name ?? "CLA Bot / Contributor License Agreement",
+      head_sha: opts.headSha,
+      pull_requests: opts.pullRequests ?? [],
+      check_suite: { head_branch: opts.headBranch ?? "feature/branch" },
+    },
+    repository: { name: "sdk", owner: { login: "fiveonefour" } },
+  }
+}
+
+test("Webhook: check_run rerequested re-runs the CLA check with current policy", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const headSha = `rerun-sha-${Date.now()}`
+  const { data: openedData } = await sendWebhook(
+    baseUrl,
+    "pull_request",
+    makePrPayload({
+      action: "opened",
+      prAuthor: "contributor1",
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      prNumber: 4101,
+      headSha,
+    })
+  )
+  assertEqual(openedData.check.status, "success", "initial check passes")
+
+  await updateClaForOrg("fiveonefour", "# Updated CLA v2 for re-run")
+
+  const { res, data } = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", headSha, pullRequests: [{ number: 4101 }] })
+  )
+  assertEqual(res.status, 200, "check_run rerequested accepted")
+  assertEqual(data.check.status, "failure", "re-run fails on outdated signature")
+  assertEqual(data.needsResign, true, "re-run marks contributor as needing re-sign")
+})
+
+test("Webhook: check_run rerequested finds fork PRs by head commit", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const headSha = `fork-rerun-sha-${Date.now()}`
+  await sendWebhook(
+    baseUrl,
+    "pull_request",
+    makePrPayload({
+      action: "opened",
+      prAuthor: "contributor1",
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      prNumber: 4102,
+      headSha,
+    })
+  )
+  await updateClaForOrg("fiveonefour", "# Updated CLA v2 for fork re-run")
+
+  const { res, data } = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", headSha })
+  )
+  assertEqual(res.status, 200, "fork re-run accepted")
+  assertEqual(data.check.status, "failure", "fork re-run uses current policy")
+})
+
+test("Webhook: check_run rerequested with no open PR for the commit is a no-op", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const { res, data } = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", headSha: `orphan-sha-${Date.now()}` })
+  )
+  assertEqual(res.status, 200, "no-op re-run returns 200")
+  assert(data.message.includes("No open pull request"), "reports that no PR matched")
+})
+
+test("Webhook: check_run events for other checks or actions are ignored", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const other = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", name: "ci / build", headSha: "sha-other" })
+  )
+  assertEqual(other.res.status, 200, "other check returns 200")
+  assert(other.data.message.includes("ignored"), "re-run of another app's check is ignored")
+
+  const completed = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "completed", headSha: "sha-completed" })
+  )
+  assertEqual(completed.res.status, 200, "completed check_run returns 200")
+  assert(completed.data.message.includes("ignored"), "non-rerequested check_run is ignored")
+})
+
+test("Webhook: check_run rerequested on merge queue branch re-passes the check", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const { res, data } = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({
+      action: "rerequested",
+      headSha: `mq-rerun-${Date.now()}`,
+      headBranch: "gh-readonly-queue/main/pr-42-abc123",
+    })
+  )
+  assertEqual(res.status, 200, "merge queue re-run returns 200")
+  assertEqual(data.check.conclusion, "success", "merge queue re-run passes")
+  assertEqual(data.mergeQueue, true, "response flags mergeQueue")
+})
+
+test("Webhook: check_suite rerequested re-runs the CLA check", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const headSha = `suite-rerun-sha-${Date.now()}`
+  await sendWebhook(
+    baseUrl,
+    "pull_request",
+    makePrPayload({
+      action: "opened",
+      prAuthor: "contributor1",
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      prNumber: 4103,
+      headSha,
+    })
+  )
+  await updateClaForOrg("fiveonefour", "# Updated CLA v2 for suite re-run")
+
+  const { res, data } = await sendWebhook(
+    baseUrl,
+    "check_suite",
+    makeCheckSuitePayload({
+      action: "rerequested",
+      orgSlug: "fiveonefour",
+      repoName: "sdk",
+      headBranch: "feature/my-branch",
+      headSha,
+    })
+  )
+  assertEqual(res.status, 200, "check_suite rerequested accepted")
+  assertEqual(data.check.status, "failure", "suite re-run uses current policy")
 })
 
 test("Webhook: check_suite merge queue missing fields returns 400", async (baseUrl) => {
