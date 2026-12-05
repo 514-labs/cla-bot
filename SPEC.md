@@ -122,7 +122,7 @@ This section is the behavior contract for UI routes.
 
 - When a repository uses GitHub merge queues, the CLA bot auto-passes the check on the merge queue head SHA because CLA compliance was already verified on the original pull request before it entered the queue.
 - The bot handles merge queue events via two webhook paths:
-  - `check_suite` with `action: "requested"` and `head_branch` matching `gh-readonly-queue/` prefix: GitHub automatically delivers these to apps with `checks` permission. The bot creates a passing check run on the check suite's head SHA. Non-merge-queue branches and non-`requested` actions are ignored.
+  - `check_suite` with `action: "requested"` or `"rerequested"` and `head_branch` matching `gh-readonly-queue/` prefix: GitHub automatically delivers these to apps with `checks` permission. The bot creates a passing check run on the check suite's head SHA. `requested` on other branches is ignored (the `pull_request` event covers them); `rerequested` on other branches is a re-run (section 13). Other actions are ignored.
   - `merge_group` with `action: "checks_requested"`: handled if the app is subscribed to `merge_group` events. The bot creates a passing check run on the merge group's head SHA. Non-`checks_requested` actions are ignored.
 - Missing required payload fields return `400`.
 
@@ -148,20 +148,28 @@ This section is the behavior contract for UI routes.
 - Non-command comments (or non-created comment events) are ignored.
 - If PR head SHA cannot be resolved in production, `/recheck` fails with an error instead of guessing.
 
-### 13) Webhook delivery/idempotency scenarios
+### 13) Re-running the CLA check from GitHub
+
+- GitHub's **Re-run** button on the `CLA Bot / Contributor License Agreement` check sends `check_run` with `action: "rerequested"`; **Re-run all checks** sends `check_suite` with `action: "rerequested"`. Both re-run the CLA check like `/recheck`, against the PR's current head commit and the current policy.
+- The PRs to re-run come from the event's `pull_requests`. GitHub leaves that list empty for fork branches, so the bot then looks up open PRs whose head is still the re-requested commit; a fork re-run on a commit the PR has since moved past matches nothing. Closed PRs, and PRs with no author (logged), are skipped; if no open PR matches, the event is a no-op (`200`).
+- GitHub shows these buttons only to users with write access, so no further authorization is checked.
+- `check_run` events for other checks, and actions other than `rerequested`, are ignored. A re-run on a `gh-readonly-queue/` branch re-passes the merge queue check.
+- `check_run` events reach the bot only if the GitHub App subscribes to the **Check run** event.
+
+### 14) Webhook delivery/idempotency scenarios
 
 - Duplicate `x-github-delivery` IDs are ignored via persistent DB-backed delivery tracking to reduce duplicate check/comment churn across process restarts.
 - Missing/invalid webhook signature is rejected in production when `GITHUB_WEBHOOK_SECRET` is configured.
 - Missing required payload fields return `400` and do not mutate DB/check state.
 
-### 14) Installation lifecycle scenarios
+### 15) Installation lifecycle scenarios
 
 - Installation `created` or `unsuspend`: account row is created/reactivated, installation ID refreshed, and installation target metadata (`organization` vs `user`) is persisted.
 - New installations are initialized with empty CLA text and `cla_text_sha256 = null` (no built-in agreement/template is auto-published).
 - Installation `deleted` or `suspend`: account is deactivated and installation ID cleared.
 - Installation repository-change events refresh installation linkage.
 
-### 15) Access-control scenarios
+### 16) Access-control scenarios
 
 - In production, org installs require live GitHub org-admin verification.
 - In production, personal-account installs are authorized when the signed-in GitHub user matches the installation target account.
@@ -183,6 +191,7 @@ This section is the behavior contract for UI routes.
 - After signing/re-signing, an async workflow updates signer-authored open PR CLA checks to success and removes stale CLA prompt comments.
 - Activating/deactivating CLA enforcement schedules async open-PR rechecks; inactive mode converges CLA checks to success and clears managed CLA prompt comments.
 - CLA bot comment updates/deletions are restricted to CLA-managed comments tagged with an internal signature marker, preventing edits to third-party bot comments.
+- Re-running the CLA check: `/recheck` on the PR, or GitHub's **Re-run** / **Re-run all checks** buttons on the check, re-evaluates it against the PR's current head commit. If GitHub never delivered a PR's `pull_request` webhook, no CLA check exists until one of these, a new push, a close/reopen, or an org-wide recheck happens; there is no periodic sweep.
 - Merge queue support: the CLA bot auto-passes checks for merge queue commits. It responds to both `check_suite.requested` events on `gh-readonly-queue/` branches (delivered automatically to apps with `checks` permission) and `merge_group.checks_requested` events (if subscribed). CLA compliance was already enforced on the individual pull request.
 - Repository maintainers must require `CLA Bot / Contributor License Agreement` in GitHub branch protection/rulesets for merge blocking to be enforced.
 - Markdown ordered lists preserve explicit authored numbering (for example `1.`, `2.`, `7.` stays `1, 2, 7`), and legal alpha markers (`a.` / `a)`) render as ordered sub-clauses with indentation.

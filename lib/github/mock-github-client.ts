@@ -504,7 +504,26 @@ export class MockGitHubClient implements GitHubClient {
       headSha: pullRequest.headSha,
       authorLogin: pullRequest.authorLogin,
       authorId: pullRequest.authorId,
+      state: pullRequest.state,
     }
+  }
+
+  async listOpenPullRequestsForCommit(
+    owner: string,
+    repo: string,
+    sha: string
+  ): Promise<PullRequestRef[]> {
+    return pullRequests
+      .filter(
+        (pr) => pr.owner === owner && pr.repo === repo && pr.headSha === sha && pr.state === "open"
+      )
+      .map((pr) => ({
+        number: pr.number,
+        headSha: pr.headSha,
+        authorLogin: pr.authorLogin,
+        authorId: pr.authorId,
+        state: pr.state,
+      }))
   }
 
   async listOpenPullRequestsByAuthor(
@@ -513,12 +532,16 @@ export class MockGitHubClient implements GitHubClient {
     author: string
   ): Promise<PullRequestRef[]> {
     return pullRequests
-      .filter((pr) => pr.owner === owner && pr.repo === repo && pr.authorLogin === author)
+      .filter(
+        (pr) =>
+          pr.owner === owner && pr.repo === repo && pr.authorLogin === author && pr.state === "open"
+      )
       .map((pr) => ({
         number: pr.number,
         headSha: pr.headSha,
         authorLogin: pr.authorLogin,
         authorId: pr.authorId,
+        state: pr.state,
       }))
   }
 
@@ -526,13 +549,14 @@ export class MockGitHubClient implements GitHubClient {
     owner: string
   ): Promise<OpenOrganizationPullRequestRef[]> {
     return pullRequests
-      .filter((pr) => pr.owner === owner)
+      .filter((pr) => pr.owner === owner && pr.state === "open")
       .map((pr) => ({
         repoName: pr.repo,
         number: pr.number,
         headSha: pr.headSha,
         authorLogin: pr.authorLogin,
         authorId: pr.authorId,
+        state: pr.state,
       }))
   }
 }
@@ -546,6 +570,7 @@ let pullRequests: {
   headSha: string
   authorLogin: string
   authorId?: number
+  state: "open" | "closed"
 }[] = []
 
 // ==============================
@@ -599,10 +624,11 @@ export function upsertMockPullRequest(data: {
   headSha: string
   authorLogin: string
   authorId?: number
+  state?: "open" | "closed"
 }) {
   const authorId =
     data.authorId ?? githubUsers.find((user) => user.login === data.authorLogin)?.id ?? undefined
-  const normalized = { ...data, authorId }
+  const normalized = { ...data, authorId, state: data.state ?? ("open" as const) }
   const idx = pullRequests.findIndex(
     (pr) => pr.owner === data.owner && pr.repo === data.repo && pr.number === data.number
   )

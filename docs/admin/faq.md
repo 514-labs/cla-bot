@@ -7,7 +7,18 @@ Your signed-in GitHub user may not have required permissions for that installati
 Ensure `CLA Bot / Contributor License Agreement` is required in branch protection/rulesets.
 
 ## A contributor signed, but checks didn't update immediately.
-Check synchronization is async. Wait briefly and refresh checks. If needed, trigger `/recheck` per your process.
+Check synchronization is async. Wait briefly and refresh checks. If the check still hasn't updated, re-run it (see below).
+
+## How do I re-run the CLA check on a pull request?
+Either:
+
+- Click **Re-run** on the `CLA Bot / Contributor License Agreement` check in the PR's **Checks** tab (or **Re-run all checks**). GitHub shows these buttons to people with write access to the repository.
+- Comment `/recheck` on the pull request. The PR author, org members and anyone with write, maintain or admin access to the repository can use it.
+
+Both re-evaluate the check against the PR's latest commit and your current CLA, bypass lists and enforcement setting.
+
+## A pull request has no CLA check at all.
+GitHub occasionally fails to deliver a webhook. If the event for a new PR never reached CLA Bot, the PR has no CLA check until something else happens on it. Comment `/recheck` on the PR, or push a new commit. Saving the CLA, changing a bypass list, or turning enforcement off and on also rechecks every open PR in the org.
 
 ## Bypass entry isn't behaving as expected.
 Confirm the actor was added in the correct bypass type (user vs app/bot), and verify slug formatting.

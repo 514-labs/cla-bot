@@ -239,11 +239,38 @@ export class OctokitGitHubClient implements GitHubClient {
         headSha: data.head.sha,
         authorLogin: data.user?.login ?? "",
         authorId: data.user?.id,
+        state: data.state === "closed" ? "closed" : "open",
       }
     } catch (err: unknown) {
       if (err && typeof err === "object" && "status" in err && err.status === 404) return null
       throw err
     }
+  }
+
+  async listOpenPullRequestsForCommit(
+    owner: string,
+    repo: string,
+    sha: string
+  ): Promise<PullRequestRef[]> {
+    const data = await this.octokit.paginate(
+      this.octokit.rest.repos.listPullRequestsAssociatedWithCommit,
+      { owner, repo, commit_sha: sha, per_page: 100 }
+    )
+    const fullName = `${owner}/${repo}`.toLowerCase()
+    return data
+      .filter(
+        (pr) =>
+          pr.state === "open" &&
+          pr.head.sha === sha &&
+          pr.base.repo.full_name.toLowerCase() === fullName
+      )
+      .map((pr) => ({
+        number: pr.number,
+        headSha: pr.head.sha,
+        authorLogin: pr.user?.login ?? "",
+        authorId: pr.user?.id,
+        state: "open" as const,
+      }))
   }
 
   async listOpenPullRequestsByAuthor(
@@ -265,6 +292,7 @@ export class OctokitGitHubClient implements GitHubClient {
         headSha: pr.head.sha,
         authorLogin: pr.user?.login ?? "",
         authorId: pr.user?.id,
+        state: "open" as const,
       }))
   }
 
@@ -303,6 +331,7 @@ export class OctokitGitHubClient implements GitHubClient {
           headSha,
           authorLogin,
           authorId: pr.user?.id,
+          state: "open",
         })
       }
     }
