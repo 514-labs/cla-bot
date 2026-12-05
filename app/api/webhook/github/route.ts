@@ -233,6 +233,16 @@ export async function POST(request: NextRequest) {
   if (event === "pull_request") {
     const prPayload = payload as PullRequestPayload
     const action = prPayload.action
+    if (action === "closed" && process.env.NODE_ENV !== "production") {
+      const owner = prPayload.repository?.owner?.login
+      const repo = prPayload.repository?.name
+      const number = prPayload.number
+      const headSha = prPayload.pull_request?.head?.sha
+      const authorLogin = prPayload.pull_request?.user?.login
+      if (owner && repo && number && headSha && authorLogin) {
+        upsertMockPullRequest({ owner, repo, number, headSha, authorLogin, state: "closed" })
+      }
+    }
     if (!action || !["opened", "synchronize", "reopened"].includes(action)) {
       return NextResponse.json({ message: "PR action ignored", action: action ?? "unknown" })
     }
@@ -706,10 +716,16 @@ async function resolveRerequestedPullRequests(
         )
       : await github.listOpenPullRequestsForCommit(params.orgSlug, params.repoName, params.headSha)
 
-  return refs.filter(
-    (pr): pr is NonNullable<typeof pr> =>
-      pr !== null && pr.state !== "closed" && pr.authorLogin !== ""
-  )
+  const open = refs.filter((pr): pr is NonNullable<typeof pr> => pr !== null && pr.state === "open")
+  for (const pr of open) {
+    if (pr.authorLogin === "") {
+      console.warn("[webhook] Skipping CLA re-run for pull request with no author", {
+        repository: `${sanitizeForLog(params.orgSlug)}/${sanitizeForLog(params.repoName)}`,
+        prNumber: pr.number,
+      })
+    }
+  }
+  return open.filter((pr) => pr.authorLogin !== "")
 }
 
 /**

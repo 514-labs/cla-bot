@@ -3474,6 +3474,35 @@ test("Webhook: check_run rerequested with no open PR for the commit is a no-op",
   assert(data.message.includes("No open pull request"), "reports that no PR matched")
 })
 
+test("Webhook: check_run rerequested skips closed pull requests", async (baseUrl) => {
+  await resetDb(baseUrl)
+  const headSha = `closed-rerun-sha-${Date.now()}`
+  const pr = {
+    prAuthor: "contributor1",
+    orgSlug: "fiveonefour",
+    repoName: "sdk",
+    prNumber: 4104,
+    headSha,
+  }
+  await sendWebhook(baseUrl, "pull_request", makePrPayload({ action: "opened", ...pr }))
+  await sendWebhook(baseUrl, "pull_request", makePrPayload({ action: "closed", ...pr }))
+
+  const byNumber = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", headSha, pullRequests: [{ number: 4104 }] })
+  )
+  assertEqual(byNumber.res.status, 200, "closed PR re-run returns 200")
+  assert(byNumber.data.message.includes("No open pull request"), "closed PR is skipped")
+
+  const byCommit = await sendWebhook(
+    baseUrl,
+    "check_run",
+    makeCheckRunPayload({ action: "rerequested", headSha })
+  )
+  assert(byCommit.data.message.includes("No open pull request"), "closed fork PR is skipped")
+})
+
 test("Webhook: check_run events for other checks or actions are ignored", async (baseUrl) => {
   await resetDb(baseUrl)
   const other = await sendWebhook(

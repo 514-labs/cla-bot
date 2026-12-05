@@ -120,7 +120,7 @@ export type PullRequestRef = {
   headSha: string
   authorLogin: string
   authorId?: number
-  state?: "open" | "closed"
+  state: "open" | "closed"
 }
 
 export type OpenOrganizationPullRequestRef = PullRequestRef & {

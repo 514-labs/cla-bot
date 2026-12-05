@@ -252,12 +252,10 @@ export class OctokitGitHubClient implements GitHubClient {
     repo: string,
     sha: string
   ): Promise<PullRequestRef[]> {
-    const { data } = await this.octokit.rest.repos.listPullRequestsAssociatedWithCommit({
-      owner,
-      repo,
-      commit_sha: sha,
-      per_page: 100,
-    })
+    const data = await this.octokit.paginate(
+      this.octokit.rest.repos.listPullRequestsAssociatedWithCommit,
+      { owner, repo, commit_sha: sha, per_page: 100 }
+    )
     const fullName = `${owner}/${repo}`.toLowerCase()
     return data
       .filter(
@@ -294,6 +292,7 @@ export class OctokitGitHubClient implements GitHubClient {
         headSha: pr.head.sha,
         authorLogin: pr.user?.login ?? "",
         authorId: pr.user?.id,
+        state: "open" as const,
       }))
   }
 
@@ -332,6 +331,7 @@ export class OctokitGitHubClient implements GitHubClient {
           headSha,
           authorLogin,
           authorId: pr.user?.id,
+          state: "open",
         })
       }
     }

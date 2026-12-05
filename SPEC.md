@@ -151,25 +151,25 @@ This section is the behavior contract for UI routes.
 ### 13) Re-running the CLA check from GitHub
 
 - GitHub's **Re-run** button on the `CLA Bot / Contributor License Agreement` check sends `check_run` with `action: "rerequested"`; **Re-run all checks** sends `check_suite` with `action: "rerequested"`. Both re-run the CLA check like `/recheck`, against the PR's current head commit and the current policy.
-- The PRs to re-run come from the event's `pull_requests`. GitHub leaves that list empty for fork branches, so the bot then looks up open PRs whose head is the re-requested commit. Closed PRs are skipped; if no open PR matches, the event is a no-op (`200`).
+- The PRs to re-run come from the event's `pull_requests`. GitHub leaves that list empty for fork branches, so the bot then looks up open PRs whose head is still the re-requested commit; a fork re-run on a commit the PR has since moved past matches nothing. Closed PRs, and PRs with no author (logged), are skipped; if no open PR matches, the event is a no-op (`200`).
 - GitHub shows these buttons only to users with write access, so no further authorization is checked.
 - `check_run` events for other checks, and actions other than `rerequested`, are ignored. A re-run on a `gh-readonly-queue/` branch re-passes the merge queue check.
 - `check_run` events reach the bot only if the GitHub App subscribes to the **Check run** event.
 
-### 13) Webhook delivery/idempotency scenarios
+### 14) Webhook delivery/idempotency scenarios
 
 - Duplicate `x-github-delivery` IDs are ignored via persistent DB-backed delivery tracking to reduce duplicate check/comment churn across process restarts.
 - Missing/invalid webhook signature is rejected in production when `GITHUB_WEBHOOK_SECRET` is configured.
 - Missing required payload fields return `400` and do not mutate DB/check state.
 
-### 14) Installation lifecycle scenarios
+### 15) Installation lifecycle scenarios
 
 - Installation `created` or `unsuspend`: account row is created/reactivated, installation ID refreshed, and installation target metadata (`organization` vs `user`) is persisted.
 - New installations are initialized with empty CLA text and `cla_text_sha256 = null` (no built-in agreement/template is auto-published).
 - Installation `deleted` or `suspend`: account is deactivated and installation ID cleared.
 - Installation repository-change events refresh installation linkage.
 
-### 15) Access-control scenarios
+### 16) Access-control scenarios
 
 - In production, org installs require live GitHub org-admin verification.
 - In production, personal-account installs are authorized when the signed-in GitHub user matches the installation target account.
